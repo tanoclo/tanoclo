@@ -26,6 +26,10 @@ const coapHelpers = require('./handlers/coap-helpers');
 const deviceHandlers = require('./handlers/device-handlers');
 const telemetryHandlers = require('./handlers/telemetry-handlers');
 const zoneHandlers = require('./handlers/zone-handlers');
+const { JoinerRegistry, registerJoiner } = require('./joiner-registry');
+
+// Joiners reported by bridges with POST found, until their first auth request (joiner-registry.js).
+const joiners = new JoinerRegistry();
 
 // Injected dependencies (set by init())
 let db, coap, tlv, wsBridge, battery, messageCache, configCapture, config, metrics, ZS_SCHEMA, mqttPublisher, workerPool;
@@ -106,6 +110,32 @@ function init(containerOrDeps) {
 const classifyPath = pathClassifier.classifyPath;
 const populateIpv6Map = pathClassifier.populateIpv6Map;
 
+/**
+ * An auth request whose serial (TLV 0x0260) has no devices row: register the
+ * device if the bridge it came through reported it as a joiner (POST found,
+ * joiner-registry.js). Returns the new row, or null (refused as before).
+ */
+async function registerReportedJoiner(ws, decoded, peerInfo, what) {
+    const serial = decoded && decoded.fields ? decoded.fields['0x0260'] : null;
+    if (!serial) return null;
+    const bridgeId = wsToBridgeId ? wsToBridgeId.get(ws) : null;
+    let r;
+    try {
+        r = await registerJoiner(db.getPool(), joiners, { serial, ipv6: peerInfo.ipv6, bridgeId });
+    } catch (e) {
+        log('error', `PAIR_FOUND: registering ${serial} failed: ${e.message}`);
+        return null;
+    }
+    if (!r.registered) {
+        if (r.reason !== 'no_report') {
+            log('warn', `PAIR_FOUND: ${what} from ${serial} at ${peerInfo.ipv6} not registered: ${r.reason}`);
+        }
+        return null;
+    }
+    log('info', `PAIR_FOUND: registered ${serial} (${r.deviceType}, home ${r.homeId}, no zone) at ${peerInfo.ipv6}, reported by bridge ${bridgeId}`);
+    return db.getDeviceByFullSerial(serial);
+}
+
 async function handleTimeSync(ws, frame, coapMsg, decoded, peerInfo) {
     const nowSec = Math.floor(Date.now() / 1000);
     const timePayload = coap.encodeTimeProtobuf(nowSec);
@@ -126,7 +156,10 @@ async function handleAuthKey(ws, frame, coapMsg, decoded, peerInfo, rawData) {
 
     log('debug', `AUTH_KEY: device=${deviceId} ipv6=${peerInfo.ipv6}`);
 
-    const dbDev = deviceId ? await db.getDeviceByFullSerial(deviceId) : null;
+    let dbDev = deviceId ? await db.getDeviceByFullSerial(deviceId) : null;
+    if (!dbDev) {
+        dbDev = await registerReportedJoiner(ws, decoded, peerInfo, 'auth/key');
+    }
     if (!dbDev) {
         log('warn', `AUTH_KEY REJECTED: Device ${deviceId || 'unknown'} is not a known device in standalone mode.`);
         return;
@@ -186,6 +219,12 @@ async function handlePairFound(ws, frame, coapMsg, decoded, peerInfo, rawData) {
 
     log('info', `PAIR_FOUND: Discovered device target IPv6 = ${targetIpv6}`);
 
+    // Before any await: the joiner's own auth/token may follow right behind.
+    const reportingBridge = wsToBridgeId ? wsToBridgeId.get(ws) : null;
+    if (targetIpv6 && reportingBridge && joiners.note(targetIpv6, reportingBridge)) {
+        log('info', `PAIR_FOUND: joiner at ${targetIpv6} noted for bridge ${reportingBridge}: registered at its first auth request if it has no device row`);
+    }
+
     if (targetIpv6) {
         const pool = db.getPool();
         const [rows] = await pool.execute('SELECT serial_no, factory_key FROM devices WHERE ipv6_address = ? LIMIT 1', [targetIpv6]);
@@ -225,7 +264,10 @@ async function handleAuthToken(ws, frame, coapMsg, decoded, peerInfo, rawData) {
 
     log('debug', `AUTH: device=${deviceId} ipv6=${peerInfo.ipv6}`);
 
-    const dbDev = deviceId ? await db.getDeviceByFullSerial(deviceId) : null;
+    let dbDev = deviceId ? await db.getDeviceByFullSerial(deviceId) : null;
+    if (!dbDev) {
+        dbDev = await registerReportedJoiner(ws, decoded, peerInfo, 'auth/token');
+    }
     if (!dbDev) {
         log('warn', `AUTH REJECTED: Device ${deviceId || 'unknown'} is not a known device in standalone mode.`);
         return;
