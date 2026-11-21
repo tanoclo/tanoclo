@@ -320,8 +320,25 @@ async function handleMessage(ws, message, isBinary, isDownlink = false) {
         if (deviceIdByIPv6) ipv6ToDevice.set(frame.ipv6, deviceIdByIPv6);
     }
 
-    const pathInfo = await handlers.classifyPath(displayPath, queryOptions, deviceIdByIPv6);
+    let pathInfo = await handlers.classifyPath(displayPath, queryOptions, deviceIdByIPv6);
     log('debug', `Path classification: ${JSON.stringify(pathInfo)}`);
+
+    // A joiner a bridge reported with POST found whose first message is not
+    // an auth request (auth/key and auth/token register in their handlers):
+    // register it from the serial in the path, then classify again so the
+    // rest of this message sees the new row (handlers.registerJoinerAtUplink).
+    // Not on a proxied connection: there an unknown device is left to the cloud.
+    if (!isDownlink && isReq && !proxyConnections.has(ws) && pathInfo &&
+        pathInfo.type !== 'auth_key' && pathInfo.type !== 'auth_token' &&
+        typeof handlers.registerJoinerAtUplink === 'function') {
+        const joined = await handlers.registerJoinerAtUplink(ws, uriPathStr, frame.ipv6);
+        if (joined) {
+            deviceIdByIPv6 = joined;
+            ipv6ToDevice.set(frame.ipv6, joined);
+            pathInfo = await handlers.classifyPath(displayPath, queryOptions, deviceIdByIPv6);
+            log('debug', `Path classification after registering ${joined}: ${JSON.stringify(pathInfo)}`);
+        }
+    }
 
     let activeDeviceId = (pathInfo && pathInfo.deviceId) ? pathInfo.deviceId : deviceIdByIPv6;
 

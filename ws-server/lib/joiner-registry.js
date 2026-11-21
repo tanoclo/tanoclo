@@ -9,20 +9,29 @@
  * handing over the network key in plaintext, TLV 0x12 of d/pair) reports
  * the joiner with CON POST `found`, payload `05 10 <the device's IPv6
  * address, 16 bytes>` (handlePairFound() in handlers.js). The bridge knows
- * the device's radio address but not its serial: the serial first arrives
- * in the device's own POST auth/token (TLV 0x0260), relayed by the same
- * bridge seconds later. Without a `devices` row that request is refused
- * ("not a known device in standalone mode") and the device stays unusable.
+ * the device's radio address but not its serial. The serial arrives with
+ * the device's own first messages, relayed by the same bridge: a new
+ * device sends POST auth/token (serial in TLV 0x0260), a device that was
+ * in this network before may go straight to telemetry, whose path carries
+ * the serial (`h/<home>/d/<serial>/sen`). Without a `devices` row an auth
+ * request is refused ("not a known device in standalone mode") and
+ * telemetry lands nowhere, so the device stays unusable.
  *
  * So the report is remembered here for JOINER_TTL_MS, by the device's
- * IPv6 address, together with the bridge that sent it. When an auth
- * request with an unknown serial comes from that address over that same
- * bridge's connection within that time, the device gets its `devices` row
- * in the bridge's home (no zone, type from the serial's prefix, as
- * createDevice() in api/routes/devices.js derives it), and the request is
- * handled as for any known device. Nothing else changes: a report for a
- * device that already has a row registers nothing, and without a report
- * an unknown serial is refused as before.
+ * IPv6 address, together with the bridge that sent it. When the first
+ * message that carries a full serial without a `devices` row comes from
+ * that address over that same bridge's connection within that time, the
+ * device gets its `devices` row in the bridge's home (no zone, type from
+ * the serial's prefix, as createDevice() in api/routes/devices.js derives
+ * it), and the message is handled as for any known device. The serial is
+ * taken from TLV 0x0260 of an auth request, or from the `d/<serial>`
+ * segment of any other request's path (serialFromPath()); a message that
+ * carries neither (time, found, pair, identify, zone, circuit, hvac and
+ * home paths, and every response) registers nothing and leaves the report
+ * for a later message. Nothing else changes: a serial that already has a
+ * row is never overwritten, an address that already belongs to another
+ * row registers nothing, and without a report an unknown serial is
+ * handled (refused) as before.
  *
  * The reports are kept in memory only. A restart of the server forgets
  * them; the device is then registered by hand, as before.
@@ -34,6 +43,28 @@ const MAX_HEATING_DEVICES = 25; /* as createDevice() */
 
 /* createDevice() in api/routes/devices.js; IB is left out: a bridge never joins by radio. */
 const SERIAL_RE = /^(VA|RU|BU|WR|SU|BP|BR)(\d{10})$/;
+
+/** The serial, if s is one a radio device can register with, else null. */
+function validSerial(s) {
+    if (typeof s !== 'string') return null;
+    const m = SERIAL_RE.exec(s);
+    if (!m || Number(m[2]) > 4294967295) return null;
+    return s;
+}
+
+/**
+ * The full serial in a request path's `d/<serial>` segment
+ * (`h/<home>/d/<serial>/sen`, `d/<serial>/info`, ...), or null when the
+ * path has no such segment or it holds no valid radio-device serial
+ * (`d/lock`, an IB serial, ...).
+ */
+function serialFromPath(uriPath) {
+    if (typeof uriPath !== 'string') return null;
+    const parts = uriPath.split('/').filter(p => p.length > 0);
+    const d = parts.indexOf('d');
+    if (d < 0 || d + 1 >= parts.length) return null;
+    return validSerial(parts[d + 1]);
+}
 
 function deviceTypeFor(prefix) {
     if (prefix === 'VA') return 'VA02';
@@ -80,23 +111,29 @@ class JoinerRegistry {
 }
 
 /**
- * An auth request with serial (TLV 0x0260) that has no `devices` row came
- * from ipv6 over the connection of bridgeId. Registers the device if that
- * bridge reported a joiner at ipv6 within the registry's time.
+ * A message carrying serial (TLV 0x0260 of an auth request, or the path's
+ * `d/<serial>`) that has no `devices` row came from ipv6 over the
+ * connection of bridgeId. Registers the device if that bridge reported a
+ * joiner at ipv6 within the registry's time.
  *
  * Returns { registered: true, homeId, deviceType } or
  * { registered: false, reason }, reason one of: 'no_report' (nothing was
- * reported for this address: refused as before), 'other_bridge',
- * 'serial', 'bridge_unknown', 'home_full', 'exists'.
+ * reported for this address: handled as before), 'other_bridge',
+ * 'serial', 'ipv6_taken' (another row already has this address),
+ * 'bridge_unknown', 'home_full', 'exists'.
  */
 async function registerJoiner(pool, registry, { serial, ipv6, bridgeId }) {
     const entry = ipv6 ? registry.get(ipv6) : null;
     if (!entry) return { registered: false, reason: 'no_report' };
     if (!bridgeId || entry.bridgeId !== bridgeId) return { registered: false, reason: 'other_bridge' };
 
-    const s = typeof serial === 'string' ? serial : '';
+    const s = validSerial(serial);
+    if (!s) return { registered: false, reason: 'serial' };
     const m = SERIAL_RE.exec(s);
-    if (!m || Number(m[2]) > 4294967295) return { registered: false, reason: 'serial' };
+
+    /* One radio address, one device: never give a second row the address of another. */
+    const [ipv6Rows] = await pool.execute('SELECT serial_no FROM devices WHERE ipv6_address = ? LIMIT 1', [ipv6]);
+    if (ipv6Rows && ipv6Rows.length > 0) return { registered: false, reason: 'ipv6_taken' };
 
     const [bridgeRows] = await pool.execute('SELECT home_id FROM devices WHERE serial_no = ? LIMIT 1', [bridgeId]);
     if (!bridgeRows || bridgeRows.length === 0) return { registered: false, reason: 'bridge_unknown' };
@@ -130,4 +167,4 @@ async function registerJoiner(pool, registry, { serial, ipv6, bridgeId }) {
     return { registered: true, homeId, deviceType };
 }
 
-module.exports = { JoinerRegistry, registerJoiner, deviceTypeFor, JOINER_TTL_MS, JOINERS_MAX };
+module.exports = { JoinerRegistry, registerJoiner, serialFromPath, deviceTypeFor, JOINER_TTL_MS, JOINERS_MAX };
