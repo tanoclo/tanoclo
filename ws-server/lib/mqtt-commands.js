@@ -8,6 +8,7 @@
 const { getLocalParts, parseLocalTimeInTimezone } = require('./utils');
 const { overlayModeFor, parsePresetCommand } = require('./overlay-codes');
 const gasEnergy = require('./gas-energy-analyzer');
+const { ingestWeather } = require('./mqtt-weather');
 const { SerialCommandQueue, commandScope } = require('./serial-command-queue');
 
 let mqttClient = null;
@@ -54,6 +55,13 @@ function init(_mqttClient, _db, _commandApi, _mqttPublisher, _log, _onStateChang
     mqttClient.subscribe('tado/tanoclo/emulated/+/telemetry', (topic, payload) => {
         handleEmulatedCommand(topic, payload).catch(err => {
             if (log) log('error', `[mqtt-commands] Error handling emulated telemetry for topic ${topic}: ${err.message}`);
+        });
+    });
+
+    // Serialize observations per home so older readings cannot overwrite newer ones.
+    mqttClient.subscribe('tado/tanoclo/h/+/weather/telemetry', (topic, payload) => {
+        return commandQueue.run(topic, () => ingestWeather(db, mqttPublisher, topic, payload)).catch(err => {
+            if (log) log('error', `[mqtt-commands] Error handling weather telemetry for topic ${topic}: ${err.message}`);
         });
     });
 
