@@ -26,11 +26,13 @@ class TadoEmulatorComponent : public Component,
   // Pins & Configuration setters called from Python codegen
   void set_rst_pin(InternalGPIOPin *pin) { rst_pin_ = pin; }
   void set_dio0_pin(InternalGPIOPin *pin) { dio0_pin_ = pin; }
+  void set_dio2_pin(InternalGPIOPin *pin) { dio2_pin_ = pin; }
   void set_channel(uint8_t ch) { channel_ = ch; }
   void set_fast_fifo_drain(bool en) { fast_fifo_drain_ = en; }
   void set_auto_mac_ack(bool en) { auto_mac_ack_ = en; }
   void set_server_url(const std::string &url) { server_url_ = url; }
   void set_api_key(const std::string &key) { api_key_ = key; }
+  void set_capture(bool en) { capture_ = en; }
   void set_server_base(web_server_base::WebServerBase *base) { base_ = base; }
 
   // ESPHome Lifecycle
@@ -59,15 +61,24 @@ class TadoEmulatorComponent : public Component,
 
   void radio_read_fifo();
   void process_queued_packet(const RxPacket &pkt);
-  bool transmit_frame(const std::vector<uint8_t> &frame, uint32_t fc = 0);
-  bool transmit_frame(const OutboundFrame &frame) { return transmit_frame(frame.data, frame.fc); }
+  bool transmit_frame(const std::vector<uint8_t> &frame, uint32_t fc = 0, bool force = false);
+  bool transmit_frame(const OutboundFrame &frame, bool force = false) {
+    return transmit_frame(frame.data, frame.fc, force);
+  }
 
  private:
   InternalGPIOPin *rst_pin_{nullptr};
   InternalGPIOPin *dio0_pin_{nullptr};
+  InternalGPIOPin *dio2_pin_{nullptr};  // SyncAddress — start FIFO drain at frame begin (TTGO: GPIO 32)
   uint8_t channel_{26};
   bool fast_fifo_drain_{true};
   bool auto_mac_ack_{true};
+  // capture: once a device is operational (or on boot with a stored key) the
+  // radio goes listen-only and house traffic is decrypted and logged, so a
+  // real room-unit exchange can be recorded. A portal pair turns transmit
+  // back on. Off by default; sniff_only_ is never set without it.
+  bool capture_{false};
+  bool sniff_only_{false};
   std::string server_url_;
   std::string api_key_;
   web_server_base::WebServerBase *base_{nullptr};

@@ -6,6 +6,7 @@
 #include "radio_sx1276.h"
 #include <esphome/core/log.h>
 #include <algorithm>
+#include <cstring>
 
 namespace esphome {
 namespace tado_emulator {
@@ -63,6 +64,20 @@ void SX1276Radio::reset_hardware() {
   }
 }
 
+void SX1276Radio::flush_fifo() {
+  int flush_count = 0;
+  while (!(read_reg(REG_IRQ_FLAGS_2) & 0x40) && flush_count < 64) {
+    read_reg(REG_FIFO);
+    flush_count++;
+  }
+  write_reg(REG_IRQ_FLAGS_2, 0x10);  // Clear FifoOverrun
+}
+
+void SX1276Radio::restart_rx() {
+  // RestartRxWithoutPllLock (bit6) | AfcAutoOn | AgcAutoOn | RxTrigger — same as sniffer/pairing.
+  write_reg(REG_RX_CONFIG, RX_CONFIG_RESTART);
+}
+
 bool SX1276Radio::init_radio() {
   if (xSemaphoreTake(spi_mutex_, pdMS_TO_TICKS(500)) != pdTRUE) {
     ESP_LOGE(TAG, "Failed to take SPI mutex during radio init");
@@ -87,9 +102,9 @@ bool SX1276Radio::init_radio() {
   write_reg(REG_BITRATE_MSB, 0x02);
   write_reg(REG_BITRATE_LSB, 0x80);
 
-  // Frequency Deviation: 25 kHz
+  // Frequency Deviation: 25.39 kHz (0x01A0) — matches CC110L / tado_sniffer / rf_protocol.md
   write_reg(REG_FDEV_MSB, 0x01);
-  write_reg(REG_FDEV_LSB, 0x9A);
+  write_reg(REG_FDEV_LSB, 0xA0);
 
   // Carrier Frequency: Channel 26 = 868.323 MHz
   uint32_t f_hz = 863125000UL + ((uint32_t)channel_ * 199951UL);
@@ -102,7 +117,7 @@ bool SX1276Radio::init_radio() {
   write_reg(REG_LNA, 0x23);
 
   // RX Config: AfcAutoOn, AgcAutoOn, RxTrigger=PreambleDetect+RSSI
-  write_reg(REG_RX_CONFIG, 0x1E);
+  write_reg(REG_RX_CONFIG, RX_CONFIG_BASE);
 
   // Receiver Bandwidth: 100 kHz
   write_reg(REG_RX_BW, 0x0A);
@@ -137,13 +152,16 @@ bool SX1276Radio::init_radio() {
   write_reg(REG_PA_CONFIG, 0x8F);
   // GFSK shaping BT=1.0
   write_reg(REG_PARAMP, 0x29);
-  // Map DIO2 to SyncAddress
+  // Map DIO0=PayloadReady/PacketSent, DIO2=SyncAddress (0x0C) — same as sniffer
   write_reg(REG_DIO_MAPPING_1, 0x0C);
   // FIFO Threshold = 14, TxStartCondition = FIFO Not Empty
   write_reg(REG_FIFO_THRESH, 0x8E);
 
-  // Continuous Receive Mode
+  // Continuous Receive Mode. Entering RX is not enough: the packet engine
+  // stays idle until RestartRx. A transmit used to do that on the way back
+  // to receive, so a listen-only boot heard nothing.
   write_reg(REG_OP_MODE, 0x05);
+  restart_rx();
 
   xSemaphoreGive(spi_mutex_);
   ESP_LOGI(TAG, "SX1276 Transceiver configured on Channel %d (%.3f MHz)", channel_, f_hz / 1e6);
@@ -166,12 +184,7 @@ bool SX1276Radio::send_frame(const uint8_t *frame, size_t len) {
   delayMicroseconds(150);
 
   // Flush leftover FIFO bytes
-  int flush_count = 0;
-  while (!(read_reg(REG_IRQ_FLAGS_2) & 0x40) && flush_count < 64) {
-    read_reg(REG_FIFO);
-    flush_count++;
-  }
-  write_reg(REG_IRQ_FLAGS_2, 0x10);
+  flush_fifo();
 
   // Pre-load FIFO with length byte + up to 63 bytes
   if (!spi_) { xSemaphoreGive(spi_mutex_); return false; }
@@ -221,9 +234,12 @@ bool SX1276Radio::send_frame(const uint8_t *frame, size_t len) {
     delayMicroseconds(50);
   }
 
-  // Clear PacketSent and return to Continuous RX
+  // Clear PacketSent, return to Continuous RX, then RestartRx so the packet
+  // engine is not left wedged after TX (sniffer never TXes; this path matters).
   write_reg(REG_IRQ_FLAGS_2, 0x08);
+  flush_fifo();
   write_reg(REG_OP_MODE, 0x05);
+  restart_rx();
 
   xSemaphoreGive(spi_mutex_);
   return true;
@@ -232,31 +248,67 @@ bool SX1276Radio::send_frame(const uint8_t *frame, size_t len) {
 bool SX1276Radio::read_rx_packet(RxPacket &pkt) {
   if (xSemaphoreTake(spi_mutex_, pdMS_TO_TICKS(5)) != pdTRUE) return false;
 
-  uint8_t irq1 = read_reg(REG_IRQ_FLAGS_1);
   uint8_t irq2 = read_reg(REG_IRQ_FLAGS_2);
+  bool payload_ready = (irq2 & 0x04) != 0;
+  bool fifo_empty = (irq2 & 0x40) != 0;
+
+  // IrqFlags1 bits (SX1276): bit0 sync, bit1 preamble, bit3 RSSI. PreambleDetect
+  // stays set until the packet ends or RX restarts. A transmit used to provide
+  // that restart; with transmit suppressed the engine wedges on the first
+  // preamble and later frames never reach the FIFO.
+  static uint32_t s_preamble_ms = 0;
+  uint8_t irq1 = read_reg(REG_IRQ_FLAGS_1);
+  if ((irq1 & 0x02) != 0 && s_preamble_ms == 0) {
+    s_preamble_ms = millis();
+  }
+
+  // One delivery per PayloadReady assertion. The poll loop used to re-read the
+  // same beacon until the next real frame replaced it.
+  if (packet_latched_) {
+    if (!payload_ready || fifo_empty) {
+      packet_latched_ = false;
+    } else if (millis() - packet_latched_ms_ > 30) {
+      flush_fifo();
+      write_reg(REG_IRQ_FLAGS_2, 0xFF);
+      restart_rx();
+      packet_latched_ = false;
+    }
+    xSemaphoreGive(spi_mutex_);
+    return false;
+  }
 
   if (irq2 & 0x10) { // FifoOverrun
-    write_reg(REG_IRQ_FLAGS_2, 0x10);
-    write_reg(REG_RX_CONFIG, 0x5E);
+    ESP_LOGW(TAG, "FIFO Overrun — flushing and RestartRx");
+    flush_fifo();
+    restart_rx();
+    packet_latched_ = false;
     xSemaphoreGive(spi_mutex_);
     return false;
   }
 
-  if (irq2 & 0x40) { // FifoEmpty
-    xSemaphoreGive(spi_mutex_);
-    return false;
-  }
-
-  // Read length byte
-  uint8_t len = read_reg(REG_FIFO);
-  if (len == 0 || len > 128) {
-    // Corrupt length, flush FIFO
-    int fl = 0;
-    while (!(read_reg(REG_IRQ_FLAGS_2) & 0x40) && fl < 64) {
-      read_reg(REG_FIFO);
-      fl++;
+  if (fifo_empty) {
+    uint32_t now = millis();
+    if (s_preamble_ms != 0 && now - s_preamble_ms > 40) {
+      restart_rx();
+      s_preamble_ms = 0;
+      static uint32_t s_restart_log_ms = 0;
+      if (now - s_restart_log_ms > 2000) {
+        s_restart_log_ms = now;
+        ESP_LOGD(TAG, "RX restart: preamble without a packet");
+      }
     }
-    write_reg(REG_IRQ_FLAGS_2, 0x10);
+    xSemaphoreGive(spi_mutex_);
+    return false;
+  }
+
+  s_preamble_ms = 0;
+
+  // Length byte first (variable-length packet mode)
+  uint8_t len = read_reg(REG_FIFO);
+  if (len == 0 || len > 127) {
+    ESP_LOGW(TAG, "Invalid RX length byte %u — flushing and RestartRx", len);
+    flush_fifo();
+    restart_rx();
     xSemaphoreGive(spi_mutex_);
     return false;
   }
@@ -264,21 +316,101 @@ bool SX1276Radio::read_rx_packet(RxPacket &pkt) {
   pkt.length = len;
   pkt.timestamp_ms = millis();
   pkt.rssi = -(int16_t)(read_reg(REG_RSSIVALUE) / 2);
+  pkt.crc_ok = false;
 
+  // Leave the last payload byte in the FIFO until PayloadReady (IRQ2 bit 2).
+  // Reading it early desynchronizes the SX1276 length pointer (see tado_sniffer /
+  // tado_pairing read_packet_on_the_fly). Frames >64 B only survive with this path.
   size_t bytes_read = 0;
+  size_t target_read_len = (size_t)len - 1;
   uint32_t start_drain = millis();
-  // At 50kbps, 1 byte = 160us. 128 bytes = ~20.5ms airtime. Allow ample margin (minimum 25ms, up to 45ms for full packets).
-  uint32_t max_drain_ms = 25 + (len / 4);
-  while (bytes_read < len) {
-    if (!(read_reg(REG_IRQ_FLAGS_2) & 0x40)) {
+  uint32_t max_drain_ms = 30;
+
+  while (bytes_read < target_read_len) {
+    if (millis() - start_drain > max_drain_ms) {
+      ESP_LOGW(TAG, "RX drain timeout (%u/%u) — flushing and RestartRx",
+               (unsigned)bytes_read, (unsigned)len);
+      flush_fifo();
+      restart_rx();
+      xSemaphoreGive(spi_mutex_);
+      return false;
+    }
+
+    irq2 = read_reg(REG_IRQ_FLAGS_2);
+    if (irq2 & 0x10) {
+      ESP_LOGW(TAG, "FIFO Overrun mid-drain (%u/%u) — RestartRx",
+               (unsigned)bytes_read, (unsigned)len);
+      flush_fifo();
+      restart_rx();
+      xSemaphoreGive(spi_mutex_);
+      return false;
+    }
+
+    if (irq2 & 0x20) {  // FifoLevel — burst up to 15 bytes
+      size_t burst_len = std::min((size_t)15, target_read_len - bytes_read);
+      if (burst_len > 0) {
+        read_buf(REG_FIFO, pkt.data + bytes_read, burst_len);
+        bytes_read += burst_len;
+      }
+    } else if (!(irq2 & 0x40)) {  // Not empty — single byte
       pkt.data[bytes_read++] = read_reg(REG_FIFO);
     } else {
-      if (millis() - start_drain > max_drain_ms) break;
-      delayMicroseconds(50);
+      delayMicroseconds(fast_fifo_drain_ ? 50 : 80);
     }
   }
 
-  write_reg(REG_IRQ_FLAGS_2, 0x10); // Clear FIFO flags
+  // Wait for PayloadReady before pulling the final byte
+  if (!(read_reg(REG_IRQ_FLAGS_2) & 0x04)) {
+    delayMicroseconds(200);
+  }
+  uint32_t wait_start = micros();
+  while (!(read_reg(REG_IRQ_FLAGS_2) & 0x04)) {
+    if (micros() - wait_start > 5000) {
+      break;
+    }
+    delayMicroseconds(10);
+  }
+
+  irq2 = read_reg(REG_IRQ_FLAGS_2);
+  pkt.crc_ok = (irq2 & 0x02) != 0;
+
+  // Final payload byte
+  if (!(irq2 & 0x40)) {
+    pkt.data[bytes_read++] = read_reg(REG_FIFO);
+  } else {
+    ESP_LOGW(TAG, "Missing final RX byte after PayloadReady — RestartRx");
+    flush_fifo();
+    restart_rx();
+    xSemaphoreGive(spi_mutex_);
+    return false;
+  }
+
+  if (!pkt.crc_ok) {
+    ESP_LOGD(TAG, "RX CRC fail len=%u RSSI=%ddBm — RestartRx", len, pkt.rssi);
+    flush_fifo();
+    restart_rx();
+    packet_latched_ = true;
+    packet_latched_ms_ = millis();
+    xSemaphoreGive(spi_mutex_);
+    return false;
+  }
+
+  // The same beacon comes back on the next poll after PayloadReady drops
+  // (observed ~140 identical copies/s). Suppress that replay, keep a new
+  // header immediately.
+  bool replay = packet_latched_len_ == len && len >= 4 &&
+                std::memcmp(pkt.data, packet_latched_sig_, 4) == 0 &&
+                (millis() - packet_latched_ms_ < 500);
+  std::memcpy(packet_latched_sig_, pkt.data, 4);
+  packet_latched_len_ = len;
+  packet_latched_ms_ = millis();
+  write_reg(REG_IRQ_FLAGS_2, 0xFF);
+  flush_fifo();
+  packet_latched_ = true;
+  if (replay) {
+    xSemaphoreGive(spi_mutex_);
+    return false;
+  }
   xSemaphoreGive(spi_mutex_);
   return (bytes_read == len);
 }

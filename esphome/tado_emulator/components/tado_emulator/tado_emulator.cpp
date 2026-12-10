@@ -5,6 +5,7 @@
 
 #include "tado_emulator.h"
 #include <esphome/core/log.h>
+#include <cstdio>
 #include <nvs_flash.h>
 #include <nvs.h>
 #include <esp_timer.h>
@@ -13,6 +14,34 @@ namespace esphome {
 namespace tado_emulator {
 
 static const char *const TAG = "tado_emulator";
+
+// decrypt_ccm leaves the 2-byte Kermit trailer in place unless asked to check it.
+// Drop the trailer only when it matches, so a CoAP payload is not two bytes long.
+static void strip_verified_crc(const uint8_t *frame, std::vector<uint8_t> &pt) {
+  if (frame == nullptr || pt.size() < 2) return;
+  size_t n = pt.size() - 2;
+  uint16_t expect = pt[n] | ((uint16_t) pt[n + 1] << 8);
+  if (protocol::crc16_kermit(frame, pt.data(), n) == expect) {
+    pt.resize(n);
+  }
+}
+
+// Full hex, 24 bytes per line, so a token body is not cut at 48 bytes.
+static void log_hex_full(const char *label, const uint8_t *data, size_t len) {
+  if (data == nullptr || len == 0) {
+    ESP_LOGI(TAG, "%s empty", label);
+    return;
+  }
+  char line[80];
+  for (size_t off = 0; off < len; off += 24) {
+    size_t n = len - off > 24 ? 24 : len - off;
+    size_t bn = 0;
+    for (size_t i = 0; i < n && bn + 2 < sizeof(line); i++) {
+      bn += snprintf(line + bn, sizeof(line) - bn, "%02X", data[off + i]);
+    }
+    ESP_LOGI(TAG, "%s +%u/%u %s", label, (unsigned) off, (unsigned) len, line);
+  }
+}
 
 TadoEmulatorComponent::TadoEmulatorComponent() {
   devices_mutex_ = xSemaphoreCreateRecursiveMutex();
@@ -60,8 +89,16 @@ void TadoEmulatorComponent::radio_read_fifo() {
   }
 }
 
-bool TadoEmulatorComponent::transmit_frame(const std::vector<uint8_t> &frame, uint32_t fc) {
+bool TadoEmulatorComponent::transmit_frame(const std::vector<uint8_t> &frame, uint32_t fc, bool force) {
   if (frame.empty()) return false;
+  if (sniff_only_ && !force) {
+    static bool logged = false;
+    if (!logged) {
+      logged = true;
+      ESP_LOGW(TAG, "Capture listen-only: radio transmit suppressed");
+    }
+    return false;
+  }
   uint8_t seq = (frame.size() >= 3) ? frame[2] : 0;
   if (fc > 0) {
     ESP_LOGD(TAG, "TX frame len=%d seq=%u fc=%lu [0..3]=%02X %02X %02X %02X", (int)frame.size(),
@@ -90,10 +127,16 @@ void TadoEmulatorComponent::setup() {
     return;
   }
 
-  // Attach DIO0 interrupt
+  // Attach DIO0 (PayloadReady) and optional DIO2 (SyncAddress) interrupts.
+  // DIO2 lets the radio task start draining before the 64-byte FIFO overruns on
+  // long IB frames — same wiring as tado_sniffer (TTGO LoRa32: GPIO 32).
   if (dio0_pin_ != nullptr) {
     dio0_pin_->setup();
     dio0_pin_->attach_interrupt(TadoEmulatorComponent::dio0_isr, this, gpio::INTERRUPT_RISING_EDGE);
+  }
+  if (dio2_pin_ != nullptr) {
+    dio2_pin_->setup();
+    dio2_pin_->attach_interrupt(TadoEmulatorComponent::dio0_isr, this, gpio::INTERRUPT_RISING_EDGE);
   }
 
   // Create Rx Queue
@@ -105,6 +148,13 @@ void TadoEmulatorComponent::setup() {
 
   // Load registered emulated devices from NVS
   load_from_nvs();
+  for (const auto &dev : devices_) {
+    if (capture_ && dev.get_config().has_op_key) {
+      sniff_only_ = true;
+      ESP_LOGI(TAG, "Network key held by %s: transmit off, listen only", dev.get_config().serial_no.c_str());
+      break;
+    }
+  }
 
   // Register Web Server REST API Handlers
   auto *ws = base_ ? base_ : web_server_base::global_web_server_base;
@@ -119,7 +169,10 @@ void TadoEmulatorComponent::loop() {
   uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
   uint32_t now_s = (uint32_t)(esp_timer_get_time() / 1000000ULL);
 
-  if (devices_mutex_ != nullptr && xSemaphoreTakeRecursive(devices_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
+  // Listen-only capture: do not tick pairing/onboarding, so this board cannot
+  // solicit or steal the bridge pairing window from a real room unit.
+  if (!sniff_only_ && devices_mutex_ != nullptr &&
+      xSemaphoreTakeRecursive(devices_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
     for (auto &dev : devices_) {
       std::vector<OutboundFrame> outbound;
       dev.tick(now_ms, now_s, outbound);
@@ -142,7 +195,16 @@ void TadoEmulatorComponent::loop() {
 }
 
 void TadoEmulatorComponent::process_queued_packet(const RxPacket &pkt) {
-  if (pkt.length < 5) return;
+  if (pkt.length < 2) return;
+
+  // Raw RX before address/decrypt filtering — proves the radio path is alive
+  // even when no emulated RU matches. Raise logger to DEBUG to see these.
+  ESP_LOGD(TAG, "[RX CH%u RSSI=%ddBm] len=%u [0..3]=%02X %02X %02X %02X",
+           (unsigned)channel_, pkt.rssi, (unsigned)pkt.length,
+           pkt.data[0],
+           pkt.length > 1 ? pkt.data[1] : 0,
+           pkt.length > 2 ? pkt.data[2] : 0,
+           pkt.length > 3 ? pkt.data[3] : 0);
 
   // 1. Check for CSL Strobe Beacons
   if (protocol::is_csl_beacon(pkt.data, pkt.length)) {
@@ -192,15 +254,26 @@ void TadoEmulatorComponent::process_queued_packet(const RxPacket &pkt) {
 
   if (devices_mutex_ != nullptr && xSemaphoreTakeRecursive(devices_mutex_, pdMS_TO_TICKS(50)) == pdTRUE) {
     bool logged_broadcast = false;
+    bool for_us = false;
     for (auto &dev : devices_) {
       const auto &cfg = dev.get_config();
 
-      // Check if frame matches device destination MAC or is broadcast
+      // Check if frame matches device destination MAC or is broadcast.
+      // While soliciting, also try other data frames in case the bridge's
+      // router advertisement is addressed unexpectedly. Those frames are only
+      // processed if they decrypt to a router advertisement: anything else is
+      // another device's traffic and must not be answered.
       bool match = mac.is_broadcast;
+      bool pairing_listen = (cfg.state == STATE_PAIR_BROADCAST_RS || cfg.state == STATE_PAIR_UNICAST_RS);
       if (!match) {
         match = (std::memcmp(cfg.mac_addr, mac.dst_mac, 8) == 0) ||
                 (std::memcmp(cfg.mac_addr, mac.dst_mac, 6) == 0) ||
                 (cfg.short_addr != 0 && cfg.short_addr == (mac.dst_mac[0] | ((uint16_t)mac.dst_mac[1] << 8)));
+      }
+      bool ra_only = false;
+      if (!match && pairing_listen) {
+        match = true;
+        ra_only = true;
       }
 
       if (match) {
@@ -218,6 +291,32 @@ void TadoEmulatorComponent::process_queued_packet(const RxPacket &pkt) {
           dec_ok = true;
           used_key = "PAIRING";
           active_key = PAIRING_KEY;
+        } else if (cfg.has_factory_key && protocol::decrypt_ccm(pkt.data, pkt.length, cfg.factory_key, decrypted)) {
+          dec_ok = true;
+          used_key = "FACTORY";
+          active_key = cfg.factory_key;
+        }
+
+        if (dec_ok) {
+          strip_verified_crc(pkt.data, decrypted);
+        }
+
+        if (dec_ok && ra_only) {
+          ParsedICMPv6 icmp;
+          if (!protocol::parse_icmpv6(decrypted.data(), decrypted.size(), icmp) ||
+              icmp.type != ICMPV6_TYPE_ROUTER_ADVERT) {
+            continue;
+          }
+        }
+
+        if (!dec_ok) {
+          static uint32_t s_last_decrypt_fail_ms = 0;
+          uint32_t now_fail = millis();
+          if (now_fail - s_last_decrypt_fail_ms > 1000) {
+            s_last_decrypt_fail_ms = now_fail;
+            ESP_LOGD(TAG, "RX decrypt failed len=%u fcf=0x%04X seq=%u for dev=%s",
+                     (unsigned)pkt.length, mac.fcf, mac.seq, cfg.serial_no.c_str());
+          }
         }
 
         if (dec_ok) {
@@ -232,6 +331,7 @@ void TadoEmulatorComponent::process_queued_packet(const RxPacket &pkt) {
                             (cfg.short_addr != 0 && cfg.short_addr == (mac.dst_mac[0] | ((uint16_t)mac.dst_mac[1] << 8))));
 
           if (is_for_us) {
+            for_us = true;
             if (rx_fc > 0) {
               ESP_LOGD(TAG, "Decrypted RX frame len=%d seq=%u fc=%lu for dev=%s (key=%s)", (int)decrypted.size(),
                        rx_seq, (unsigned long)rx_fc, cfg.serial_no.c_str(), used_key);
@@ -260,14 +360,32 @@ void TadoEmulatorComponent::process_queued_packet(const RxPacket &pkt) {
             }
           }
 
+          // Compressed source address: cleartext prefix is frame[11..15],
+          // remaining 3 bytes are plaintext[0..2].
+          if (mac.fcf != 0xE849 && mac.fcf != 0xE840 && decrypted.size() >= 3) {
+            std::memcpy(mac.src_mac + 5, decrypted.data(), 3);
+          }
+
           bool was_operational = (cfg.state == STATE_OPERATIONAL);
+          bool had_op_key = cfg.has_op_key;
+          bool had_token = cfg.has_session_token;
           std::vector<OutboundFrame> outbound;
           dev.process_inbound_decrypted(mac, decrypted.data(), decrypted.size(), outbound, active_key);
+          if (!had_op_key && dev.get_config().has_op_key) {
+            save_to_nvs();
+            ESP_LOGI(TAG, "Network key received for %s and saved", dev.get_config().serial_no.c_str());
+          }
+          // Capture goes listen-only after the join finishes, not when the key
+          // arrives: d/pair comes before auth/token on the same join.
+          if (capture_ && !sniff_only_ && !was_operational && dev.get_config().state == STATE_OPERATIONAL) {
+            sniff_only_ = true;
+            ESP_LOGI(TAG, "Capture: %s operational, transmit off, listen only", dev.get_config().serial_no.c_str());
+          }
           bool config_changed = (!was_operational && dev.get_config().state == STATE_OPERATIONAL) ||
                                 (cfg.zone_id != dev.get_config().zone_id) ||
                                 (cfg.is_measuring_leader != dev.get_config().is_measuring_leader) ||
                                 (cfg.home_id != dev.get_config().home_id) ||
-                                (cfg.has_session_token != dev.get_config().has_session_token) ||
+                                (had_token != dev.get_config().has_session_token) ||
                                 (cfg.setpoint_temp_celsius != dev.get_config().setpoint_temp_celsius) ||
                                 (cfg.zone_mode != dev.get_config().zone_mode) ||
                                 (cfg.pid_kp_raw != dev.get_config().pid_kp_raw) ||
@@ -284,7 +402,74 @@ void TadoEmulatorComponent::process_queued_packet(const RxPacket &pkt) {
             if (i > 0) {
               vTaskDelay(pdMS_TO_TICKS(40));
             }
-            transmit_frame(outbound[i]);
+            bool token_now = !had_token && dev.get_config().has_session_token;
+            transmit_frame(outbound[i], token_now);
+          }
+        }
+      }
+    }
+    // Capture only: decrypt house frames addressed to real devices with the
+    // network key and log their CoAP, so a live exchange can be compared with
+    // ours. Log only; nothing here is answered.
+    if (capture_ && !for_us && !mac.is_ack && !devices_.empty()) {
+      std::vector<uint8_t> decrypted;
+      const char *key_name = "op";
+      bool opened = devices_[0].get_config().has_op_key &&
+                     protocol::decrypt_ccm(pkt.data, pkt.length, devices_[0].get_config().op_key, decrypted);
+      if (!opened && protocol::decrypt_ccm(pkt.data, pkt.length, PAIRING_KEY, decrypted)) {
+        opened = true;
+        key_name = "pair";
+      }
+      if (opened) {
+        strip_verified_crc(pkt.data, decrypted);
+        uint8_t disp = (decrypted.size() >= 9 && decrypted[3] == 0x04) ? decrypted[8] : 0;
+        uint16_t src_port = 0, dst_port = 0;
+        int off = protocol::find_coap_offset(decrypted.data(), decrypted.size(), &src_port, &dst_port, nullptr);
+        if (off > 0 && (size_t) off < decrypted.size()) {
+          ParsedCoAP coap = protocol::parse_coap(decrypted.data() + off, decrypted.size() - off);
+          if (coap.ok) {
+            bool opt7 = false, opt2048 = false;
+            char opts[96];
+            size_t on = 0;
+            opts[0] = '\0';
+            char cf[12] = "-";
+            for (const auto &opt : coap.options) {
+              if (opt.num == 7) opt7 = true;
+              if (opt.num == 2048) opt2048 = true;
+              if (opt.num == 12 && !opt.value.empty()) {
+                unsigned fmt = opt.value[0];
+                if (opt.value.size() > 1) fmt = (fmt << 8) | opt.value[1];
+                snprintf(cf, sizeof(cf), "%u", fmt);
+              }
+              if (on < sizeof(opts) - 8) {
+                on += snprintf(opts + on, sizeof(opts) - on, "%u ", opt.num);
+              }
+            }
+            uint16_t dst_short = mac.dst_mac[0] | ((uint16_t) mac.dst_mac[1] << 8);
+            ESP_LOGI(TAG, "SNIFF key=%s fcf=0x%04X seq=%u len=%u disp=0x%02X dst=0x%04X ports=%u->%u type=%u code=%u.%02u mid=0x%04X path='%s' payload=%uB tkl=%u opt7=%d opt2048=%d cf=%s opts=[%s]",
+                     key_name, mac.fcf, mac.seq, (unsigned) pkt.length, disp, dst_short, src_port, dst_port,
+                     coap.type, coap.code >> 5, coap.code & 0x1F, coap.mid, coap.uri_path.c_str(),
+                     (unsigned) coap.payload.size(), (unsigned) coap.token.size(), opt7 ? 1 : 0, opt2048 ? 1 : 0,
+                     cf, opts);
+            bool pairing_msg = coap.uri_path.find("auth") != std::string::npos ||
+                               coap.uri_path.find("pair") != std::string::npos;
+            // Bridge replies to auth/token have an empty path. Keep those bodies too.
+            bool bridge_reply = src_port == 4005 && coap.type == COAP_TYPE_ACK && !coap.payload.empty() &&
+                                coap.payload.size() <= 80 &&
+                                (coap.code == COAP_CODE_CONTENT || coap.code == COAP_CODE_CREATED ||
+                                 coap.code == 0x80);
+            if (pairing_msg || bridge_reply) {
+              ESP_LOGI(TAG, "SNIFF detail path='%s' mid=0x%04X cf=%s payload=%uB",
+                       coap.uri_path.c_str(), coap.mid, cf, (unsigned) coap.payload.size());
+              for (const auto &opt : coap.options) {
+                char olab[32];
+                snprintf(olab, sizeof(olab), "SNIFF opt %u", opt.num);
+                log_hex_full(olab, opt.value.data(), opt.value.size());
+              }
+              char plab[48];
+              snprintf(plab, sizeof(plab), "SNIFF body '%s'", coap.uri_path.c_str());
+              log_hex_full(plab, coap.payload.data(), coap.payload.size());
+            }
           }
         }
       }
@@ -387,7 +572,12 @@ void TadoEmulatorComponent::load_from_nvs() {
     size_t blen = 8;
     nvs_get_blob(handle, (prefix + "mac").c_str(), cfg.mac_addr, &blen);
     blen = 16;
-    if (nvs_get_blob(handle, (prefix + "opk").c_str(), cfg.op_key, &blen) == ESP_OK) cfg.has_op_key = true;
+    // save_to_nvs writes the blob even when no key arrived; all zero means none.
+    if (nvs_get_blob(handle, (prefix + "opk").c_str(), cfg.op_key, &blen) == ESP_OK) {
+      for (size_t b = 0; b < 16; b++) {
+        if (cfg.op_key[b] != 0) { cfg.has_op_key = true; break; }
+      }
+    }
     blen = 16;
     if (nvs_get_blob(handle, (prefix + "fak").c_str(), cfg.factory_key, &blen) == ESP_OK) cfg.has_factory_key = true;
     blen = 8;
@@ -610,7 +800,7 @@ static double json_get_num(const std::string &body, const std::string &key, doub
 
 static std::string redact_sensitive_json(const std::string &input) {
   std::string result = input;
-  const char *keys[] = {"op_key", "factory_key"};
+  const char *keys[] = {"op_key", "factory_key", "api_key"};
   for (const char *k : keys) {
     std::string pattern = std::string("\"") + k + "\"";
     size_t pos = 0;
@@ -787,6 +977,24 @@ void TadoEmulatorComponent::handle_cmd_request(AsyncWebServerRequest *request, c
     }
   }
 
+  // Portal sends {"clear_nvs":true} with no cmd field. Without this the
+  // button returns 400 and the failed RUs stay in NVS.
+  if (cmd == "clear_nvs" || (cmd.empty() && body.find("clear_nvs") != std::string::npos)) {
+    if (devices_mutex_ != nullptr && xSemaphoreTakeRecursive(devices_mutex_, pdMS_TO_TICKS(200)) == pdTRUE) {
+      devices_.clear();
+      xSemaphoreGiveRecursive(devices_mutex_);
+    }
+    nvs_handle_t handle;
+    if (nvs_open("tado_emul", NVS_READWRITE, &handle) == ESP_OK) {
+      nvs_erase_all(handle);
+      nvs_commit(handle);
+      nvs_close(handle);
+    }
+    ESP_LOGI(TAG, "NVRAM cleared");
+    request->send(200, "application/json", "{\"ok\":true,\"message\":\"NVRAM cleared\"}");
+    return;
+  }
+
   // 3. pair / pair_device
   if (cmd == "pair" || cmd == "pair_device" || (cmd.empty() && body.find("pair") != std::string::npos)) {
     std::string new_ser = json_get_str(body, "serial");
@@ -825,13 +1033,20 @@ void TadoEmulatorComponent::handle_cmd_request(AsyncWebServerRequest *request, c
       cfg.has_factory_key = true;
     }
 
-    // Starting pairing discovers bridge via RF broadcast RS
-    cfg.ib_mac_known = false;
-    std::memset(cfg.ib_mac, 0, 8);
-    cfg.state = STATE_PAIR_BROADCAST_RS;
+    // Portal pair payload includes the bridge. Keep it so pairing can unicast
+    // instead of waiting for a broadcast router advertisement that never arrived.
+    std::string ib_mac_hex = json_get_str(body, "ib_mac");
+    if (!ib_mac_hex.empty() && ib_mac_hex.length() >= 16) {
+      hex_to_bytes(ib_mac_hex, cfg.ib_mac, 8);
+      cfg.ib_mac_known = true;
+      cfg.state = STATE_PAIR_UNICAST_RS;
+    } else {
+      cfg.ib_mac_known = false;
+      std::memset(cfg.ib_mac, 0, 8);
+      cfg.state = STATE_PAIR_BROADCAST_RS;
+    }
 
     if (devices_mutex_ != nullptr && xSemaphoreTakeRecursive(devices_mutex_, pdMS_TO_TICKS(100)) == pdTRUE) {
-      // If device already exists, remove it first
       for (auto it = devices_.begin(); it != devices_.end(); ++it) {
         if (it->get_config().serial_no == new_ser) {
           devices_.erase(it);
@@ -840,10 +1055,11 @@ void TadoEmulatorComponent::handle_cmd_request(AsyncWebServerRequest *request, c
       }
       devices_.emplace_back(cfg);
       auto &new_dev = devices_.back();
+      sniff_only_ = false;
       std::vector<OutboundFrame> outbound;
       new_dev.trigger_pairing(outbound);
       for (const auto &f : outbound) {
-        transmit_frame(f);
+        transmit_frame(f, true);
       }
       save_to_nvs();
       xSemaphoreGiveRecursive(devices_mutex_);
