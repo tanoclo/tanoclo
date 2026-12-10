@@ -7,6 +7,7 @@
 
 const crypto = require('crypto');
 const { getLogger } = require('../logger');
+const emulatedLocalReplies = require('../emulated-local-replies');
 const log = getLogger();
 
 let coap, wsBridge, clients, messageCache, proxyConnections, config, downlinkBlockSessions;
@@ -191,6 +192,7 @@ function sendWrappedCoAP(ws, coapBytes, peerInfo, directionU16) {
 
     if (proxyConnections.has(ws)) {
         let isReboot = false;
+        let forceLocal = false;
         try {
             const coapMsg = coap.parse(coapBytes);
             if (coapMsg.ok) {
@@ -198,12 +200,16 @@ function sendWrappedCoAP(ws, coapBytes, peerInfo, directionU16) {
                 if (uriPathStr && (uriPathStr === 'd/reboot' || uriPathStr.endsWith('/reboot') || uriPathStr.includes('reboot'))) {
                     isReboot = true;
                 }
+                if (emulatedLocalReplies.consume(coapMsg.mid, coapMsg.token)) {
+                    forceLocal = true;
+                    log('info', 'Local reply sent for emulated device');
+                }
             }
         } catch (e) {
             log('debug', `Failed to parse CoAP message in sendWrappedCoAP proxy check: ${e.message}`);
         }
 
-        if (!isReboot) {
+        if (!isReboot && !forceLocal) {
             log('debug', 'Skipping local WS send because connection is proxied to real server.');
             return;
         }
