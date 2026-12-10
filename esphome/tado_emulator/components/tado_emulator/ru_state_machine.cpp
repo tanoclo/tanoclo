@@ -15,6 +15,7 @@ namespace esphome {
 namespace tado_emulator {
 
 static const char *const TAG = "tado_ru_fsm";
+static const uint8_t BROADCAST_MAC[8] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 RUStateMachine::RUStateMachine(const EmulatedDeviceConfig &cfg) : config_(cfg) {
   config_.derive_short_addr();
@@ -134,13 +135,12 @@ void RUStateMachine::trigger_pairing(std::vector<OutboundFrame> &outbound_frames
   config_.last_pair_tx_time_ = 0;
   config_.pending_cons.clear();
 
-  // Must discover bridge via Broadcast Router Solicitation
-  config_.ib_mac_known = false;
-  std::memset(config_.ib_mac, 0, 8);
-
+  // Keep an ib_mac the portal sent. The solicitation itself must still be a
+  // real broadcast (49 E8): a known ib_mac would otherwise make it unicast,
+  // and the bridge does not answer that with a router advertisement.
   ESP_LOGI(TAG, "[%s] trigger_pairing: Emitting broadcast Router Solicitation (RS)", config_.serial_no.c_str());
   std::vector<uint8_t> rs_pt = protocol::build_router_solicitation(config_.mac_addr, nullptr);
-  OutboundFrame frame = build_encrypted_icmp_frame(rs_pt, nullptr);
+  OutboundFrame frame = build_encrypted_icmp_frame(rs_pt, BROADCAST_MAC);
   if (!frame.empty()) {
     outbound_frames.push_back(std::move(frame));
   }
@@ -374,7 +374,7 @@ void RUStateMachine::tick(uint32_t now_ms, uint32_t now_s, std::vector<OutboundF
       config_.last_pair_tx_time_ = now_ms;
       config_.pair_tx_count_++;
       std::vector<uint8_t> rs_pt = protocol::build_router_solicitation(config_.mac_addr, nullptr);
-      OutboundFrame frame = build_encrypted_icmp_frame(rs_pt, nullptr);
+      OutboundFrame frame = build_encrypted_icmp_frame(rs_pt, BROADCAST_MAC);
       if (!frame.empty()) outbound_frames.push_back(std::move(frame));
 
       if (config_.pair_tx_count_ >= 30) {
@@ -919,17 +919,6 @@ void RUStateMachine::handle_coap_message(const ParsedCoAP &coap, const ParsedMac
       }
     }
 
-    // Also check if bridge sent session token in Option 2048 on POST /d/pair
-    for (const auto &opt : coap.options) {
-      if (opt.num == COAP_OPT_SESSION_TOKEN && opt.value.size() >= 4) {
-        size_t tok_len = std::min((size_t)8, opt.value.size());
-        std::memset(config_.session_token, 0, 8);
-        std::memcpy(config_.session_token, opt.value.data(), tok_len);
-        config_.has_session_token = true;
-        break;
-      }
-    }
-
     // Reply with 2.04 Changed ACK using the key that encrypted the request
     std::vector<uint8_t> ack_coap = protocol::build_coap_ack(coap.mid, COAP_CODE_CHANGED,
                                                             coap.token.data(), coap.token.size());
@@ -952,17 +941,22 @@ void RUStateMachine::handle_coap_message(const ParsedCoAP &coap, const ParsedMac
       return;
     }
 
-    if (config_.has_session_token) {
-      // Skip auth/token, go directly to onboarding
-      begin_onboarding(outbound_frames);
-      return;
-    }
-
+    // Option 2048 on POST /d/pair is not a session token: fw/state sent with it
+    // is answered 4.01. Run auth/token, and drop requests still encrypted with
+    // the pairing key so the next one uses the operational key.
+    config_.has_session_token = false;
+    std::memset(config_.session_token, 0, 8);
+    config_.pending_cons.clear();
     config_.state = STATE_PAIRING_TOKEN;
     config_.pair_tx_count_ = 0;
     config_.last_pair_tx_time_ = 0;
     ESP_LOGI(TAG, "[%s] Received POST /d/pair with op_key. Moving to STATE_PAIRING_TOKEN", config_.serial_no.c_str());
     return;
+  }
+
+  if (coap.code == 0x80 && coap.uri_path == "auth/token") {
+    ESP_LOGW(TAG, "[%s] Bridge rejected POST auth/token with 4.00 (payload %uB)",
+             config_.serial_no.c_str(), (unsigned) coap.payload.size());
   }
 
   // Case 2: Inbound 2.05 Content response (e.g. session token for /auth/token)

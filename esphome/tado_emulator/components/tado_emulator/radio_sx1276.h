@@ -1,6 +1,10 @@
 /**
  * @file radio_sx1276.h
  * @brief Semtech SX1276 sub-GHz transceiver HAL for ESPHome / ESP32.
+ *
+ * Receive path matches the sniffer: drain the FIFO on the fly, RestartRx
+ * after TX, overrun, and a stuck preamble, and deliver each packet once.
+ * FDEV LSB is 0xA0. Optional DIO2 is the SyncAddress interrupt.
  */
 
 #pragma once
@@ -67,6 +71,11 @@ enum SX1276Reg : uint8_t {
   REG_PA_DAC = 0x4D
 };
 
+// Static RX_CONFIG without RestartRx bit (AfcAutoOn | AgcAutoOn | Preamble+RSSI trigger)
+static constexpr uint8_t RX_CONFIG_BASE = 0x1E;
+// RestartRxWithoutPllLock | RX_CONFIG_BASE — self-clearing restart (same as tado_sniffer)
+static constexpr uint8_t RX_CONFIG_RESTART = 0x5E;
+
 // RxPacket occupies 264 bytes. A FreeRTOS queue depth of 16 consumes ~4.2KB RAM.
 // If queue depth needs to increase substantially, use heap pointers (std::unique_ptr<RxPacket>).
 struct RxPacket {
@@ -74,6 +83,7 @@ struct RxPacket {
   uint8_t data[256]{0};
   int16_t rssi{0};
   uint32_t timestamp_ms{0};
+  bool crc_ok{false};
 };
 
 using TadoSPIDevice = spi::SPIDevice<spi::BIT_ORDER_MSB_FIRST, spi::CLOCK_POLARITY_LOW,
@@ -98,7 +108,11 @@ class SX1276Radio {
   void write_buf(uint8_t reg, const uint8_t *buf, size_t len);
 
   bool send_frame(const uint8_t *frame, size_t len);
+  // On-the-fly FIFO drain matching tado_sniffer/tado_pairing (leave last byte until PayloadReady).
   bool read_rx_packet(RxPacket &pkt);
+
+  void flush_fifo();
+  void restart_rx();
 
   SemaphoreHandle_t get_spi_mutex() const { return spi_mutex_; }
 
@@ -108,6 +122,12 @@ class SX1276Radio {
   InternalGPIOPin *dio0_pin_{nullptr};
   uint8_t channel_{26};
   bool fast_fifo_drain_{true};
+  // PayloadReady stays set after a read, and a 1 ms poll otherwise returns the
+  // same FIFO bytes (one beacon logged ~140 times/s). Hold until the flag drops.
+  bool packet_latched_{false};
+  uint32_t packet_latched_ms_{0};
+  uint8_t packet_latched_len_{0};
+  uint8_t packet_latched_sig_[4]{};
   SemaphoreHandle_t spi_mutex_{nullptr};
 };
 

@@ -12,6 +12,7 @@ tado_emulator:
   cs_pin: 18
   rst_pin: 23
   dio0_pin: 26
+  dio2_pin: 32  # TTGO LoRa32 V1.6.1 SyncAddress
   channel: 26
   server_url: "http://192.168.0.10:3111"
   auto_mac_ack: true
