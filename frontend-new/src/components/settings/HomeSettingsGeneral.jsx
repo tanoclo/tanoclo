@@ -9,6 +9,7 @@
 import { useState } from 'react';
 import Card from '../common/Card';
 import WeatherSourceSettings from './WeatherSourceSettings';
+import BoilerHvacSourceSettings from './BoilerHvacSourceSettings';
 import Button from '../common/Button';
 import { Save, Flame } from 'lucide-react';
 import { STORAGE_KEYS, DEFAULT_TEMPERATURES, TEMP_MIN_HEATING, TEMP_MAX_HEATING, TEMP_STEP } from '../../utils/constants';
@@ -395,6 +396,7 @@ export default function HomeSettingsGeneral({
         </div>
       </Card>
       <WeatherSourceSettings homeId={homeId} t={t} />
+      <BoilerHvacSourceSettings homeId={homeId} t={t} />
 
       {/* Address Fields */}
       <Card style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>

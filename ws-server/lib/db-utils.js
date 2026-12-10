@@ -4,6 +4,8 @@
  */
 
 'use strict';
+
+const hvacSource = require('./hvac-source');
 /**
  * @module db-utils
  * 
@@ -499,8 +501,10 @@ async function buildHvacConfigTLV(homeId) {
         '0x0465': 'field_0465',
         '0x0481': 'field_0481'
     };
+    const mqttOwned = await hvacSource.getSource({ getPool }, homeId) === 'mqtt';
     for (const [fid, col] of Object.entries(mapping)) {
         if (r[col] !== null && r[col] !== undefined) {
+            if (mqttOwned && hvacSource.LIVE_FIDS.includes(fid)) continue;
             fields[fid] = r[col];
         }
     }

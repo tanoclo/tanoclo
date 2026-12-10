@@ -117,6 +117,12 @@ In **Home settings → Outdoor temperature source**, choose **Open-Meteo** (defa
 
 Only the selected source is used. MQTT readings older than two hours, future timestamps beyond one minute, nonnumeric temperatures, and temperatures outside -90 to 60 °C are rejected. Duplicate or older observations do not replace newer ones. Missing or stale selected readings are marked unavailable rather than replaced with a fixed temperature or another source. Optional MQTT fields are `condition` (Home Assistant weather condition, such as `cloudy` or `sunny`), `solar_radiation` (W/m², 0–2000), `aqi` (US AQI, 0–500), `pollen` (grass/birch/ragweed/olive levels: NONE, LOW, MODERATE, HIGH, VERY_HIGH), and `forecast` (up to 48 chronological `{datetime, temperature}` hourly points in °C). Solar intensity uses the same conversion as Open-Meteo. Missing optional fields remain unknown and do not carry over from older observations. MQTT temperature input does not fabricate weather conditions, solar radiation, or air-quality data. Open-Meteo requires internet access and enabled weather refresh jobs.
 
+### Boiler telemetry source
+
+In **Home settings → Boiler telemetry source**, choose **Tado device** (default) or **External OpenTherm / eBUS (MQTT)**. The MQTT input is `tado/tanoclo/h/<homeId>/hvac/telemetry`, with a JSON payload such as `{"flow_temperature": 54.5, "return_temperature": 49.5, "modulation": 19, "flame": true, "water_pressure": 1.7, "observed_at": "2026-12-10T11:00:00Z"}`.
+
+Default `device` keeps today's behaviour for homes with a Tado OpenTherm extension kit: MQTT boiler messages are ignored. In `mqtt` mode, MQTT owns live readings (flame, modulation, flow, return, pressure, burner counters). Live values arriving from Tado devices are dropped so a relay-only wireless receiver cannot overwrite real OpenTherm data. Settings such as DHW target, max CH flow and interface module stay device-owned. Readings older than two hours, future timestamps beyond one minute, and out-of-range values are rejected. If MQTT goes silent for five minutes, flame is cleared and modulation is unset so burn-cycle tracking cannot stay stuck on.
+
 ### External heating controllers
 
 Choose the mode that matches what your external software owns, then restart TaNoClo:
