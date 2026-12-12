@@ -116,7 +116,7 @@ export default function BoilerHvacSourceSettings({ homeId, t: propT }) {
             {'{"flow_temperature":54.5,"return_temperature":49.5,"modulation":19,"flame":true,"water_pressure":1.7}'}
           </code>
           <p style={{ margin: 0, fontSize: '0.75rem', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
-            {t('settings.hvac_mqtt_limits', { defaultValue: 'Live fields only (no DHW target / max flow / interface module). Device HVAC live values are ignored while MQTT is selected. Silence longer than 5 minutes clears flame and modulation.' })}
+            {t('settings.hvac_mqtt_limits', { defaultValue: 'Live fields only (no DHW target / max flow / interface module). Device HVAC live values are ignored while MQTT is selected. Silence longer than 5 minutes clears flame, modulation, flow, return, and pressure.' })}
           </p>
           {data.stale ? (
             <Badge variant="warning"><AlertCircle size={12} /> {t('settings.hvac_mqtt_stale', { defaultValue: 'No recent MQTT reading' })}</Badge>

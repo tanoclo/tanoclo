@@ -1,6 +1,17 @@
 'use strict';
 
 const hvacSource = require('./hvac-source');
+const { getLogger } = require('./logger');
+const log = getLogger('mqtt-hvac');
+
+const STALE_CLEAR = {
+    '0x0457': 0,
+    '0x0452': null,
+    '0x044c': null,
+    '0x044d': null,
+    '0x0462': null,
+    '0x0460': null
+};
 
 const FIELD_MAP = {
     flow_temperature: { fid: '0x044c', min: 0, max: 120 },
@@ -29,29 +40,37 @@ function numeric(value, min, max, asInt) {
     return asInt ? Math.round(value) : value;
 }
 
+function reject(level, homeId, reason) {
+    const where = homeId ? ` home ${homeId}` : '';
+    log(level, `HVAC MQTT rejected${where}: ${reason}`);
+    return false;
+}
+
 async function ingestHvac(db, publisher, topic, payload, now = Date.now()) {
     const match = /^tado\/tanoclo\/h\/([1-9]\d*)\/hvac\/telemetry$/.exec(topic);
-    if (!match) return false;
+    if (!match) return reject('debug', null, 'topic is not HVAC telemetry');
 
     let data;
-    try { data = JSON.parse(String(payload)); } catch { return false; }
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+    try { data = JSON.parse(String(payload)); } catch { return reject('warn', null, 'payload is not JSON'); }
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return reject('warn', null, 'payload is not an object');
 
     const homeId = Number(match[1]);
-    if (!Number.isSafeInteger(homeId)) return false;
-    if (await hvacSource.getSource(db, homeId) !== 'mqtt') return false;
+    if (!Number.isSafeInteger(homeId)) return reject('warn', null, 'home id is not a safe integer');
+    if (await hvacSource.getSource(db, homeId) !== 'mqtt') return reject('debug', homeId, 'HVAC source is device');
 
     const [homes] = await db.getPool().execute('SELECT id FROM homes WHERE id = ?', [homeId]);
-    if (!homes.length) return false;
+    if (!homes.length) return reject('warn', homeId, 'home does not exist');
 
     const observedAt = data.observed_at === undefined
         ? now
         : typeof data.observed_at === 'string' ? Date.parse(data.observed_at) : NaN;
     const MAX_OBSERVED_AGE_MS = 2 * 60 * 60 * 1000;
-    if (!Number.isFinite(observedAt) || observedAt > now + 60000 || now - observedAt > MAX_OBSERVED_AGE_MS) return false;
+    if (!Number.isFinite(observedAt)) return reject('warn', homeId, 'observed_at is not a timestamp');
+    if (observedAt > now + 60000) return reject('warn', homeId, 'observed_at is more than a minute in the future');
+    if (now - observedAt > MAX_OBSERVED_AGE_MS) return reject('warn', homeId, 'observed_at is older than two hours');
 
     const previousAt = await hvacSource.getLastMqttAt(db, homeId);
-    if (previousAt && observedAt <= previousAt) return false;
+    if (previousAt && observedAt <= previousAt) return reject('debug', homeId, 'observed_at is not newer than the last accepted reading');
 
     const fields = {};
     let any = false;
@@ -65,16 +84,16 @@ async function ingestHvac(db, publisher, topic, payload, now = Date.now()) {
                 fields[rule.fid] = data[key];
                 any = true;
             } else {
-                return false;
+                return reject('warn', homeId, `${key} is not a boolean or 0/1; the whole message was dropped`);
             }
             continue;
         }
         const value = numeric(data[key], rule.min, rule.max, rule.int);
-        if (value === null) return false;
+        if (value === null) return reject('warn', homeId, `${key} is out of range or not a number; the whole message was dropped`);
         fields[rule.fid] = value;
         any = true;
     }
-    if (!any) return false;
+    if (!any) return reject('warn', homeId, 'payload has no HVAC fields');
 
     // Prefer bar when both pressure forms are present.
     if (fields['0x0462'] !== undefined && fields['0x0460'] === undefined) {
@@ -99,27 +118,34 @@ async function ingestHvac(db, publisher, topic, payload, now = Date.now()) {
     return true;
 }
 
+function liveAlreadyClear(hs) {
+    if (!hs) return true;
+    const blank = value => value === null || value === undefined;
+    const modulationClear = blank(hs.field_0452) || Number(hs.field_0452) === 0;
+    return !Number(hs.field_0457)
+        && modulationClear
+        && blank(hs.field_044c)
+        && blank(hs.field_044d)
+        && blank(hs.field_0462)
+        && blank(hs.field_0460);
+}
+
 async function clearStaleHomes(db, publisher, now = Date.now()) {
     const pool = db.getPool();
-    const [rows] = await pool.execute(
-        "SELECT `key`, value FROM server_settings WHERE `key` LIKE 'hvac_source_%' AND value = 'mqtt'"
-    );
-    for (const row of rows) {
-        const homeId = Number(String(row.key).replace('hvac_source_', ''));
-        if (!Number.isSafeInteger(homeId)) continue;
+    const homeIds = await hvacSource.mqttHomeIds(db, now);
+    for (const homeId of homeIds) {
         const lastAt = await hvacSource.getLastMqttAt(db, homeId);
         if (!hvacSource.isStale(lastAt, now)) continue;
 
         const [hsRows] = await pool.execute(
-            'SELECT field_0457, field_0452 FROM heating_systems WHERE home_id = ? LIMIT 1',
+            'SELECT field_0457, field_0452, field_044c, field_044d, field_0462, field_0460 FROM heating_systems WHERE home_id = ? LIMIT 1',
             [homeId]
         );
         const hs = hsRows[0];
-        if (hs && !Number(hs.field_0457) && (hs.field_0452 === null || hs.field_0452 === undefined || Number(hs.field_0452) === 0)) {
-            continue;
-        }
+        if (liveAlreadyClear(hs)) continue;
 
-        const clear = { '0x0457': 0, '0x0452': null };
+        log('info', `HVAC MQTT stale for home ${homeId}; clearing flame, modulation, flow, return, and pressure`);
+        const clear = { ...STALE_CLEAR };
         await db.upsertHeatingSystem(homeId, clear);
         try {
             const [cRows] = await pool.execute('SELECT number FROM heating_circuits WHERE home_id = ?', [homeId]);
@@ -134,4 +160,4 @@ async function clearStaleHomes(db, publisher, now = Date.now()) {
     }
 }
 
-module.exports = { ingestHvac, clearStaleHomes, FIELD_MAP };
+module.exports = { ingestHvac, clearStaleHomes, FIELD_MAP, STALE_CLEAR };

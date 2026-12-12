@@ -1,8 +1,12 @@
 'use strict';
 
 const STALE_MS = 5 * 60 * 1000;
+const SOURCE_TTL_MS = 30 * 1000;
+const MQTT_HOMES_TTL_MS = 5 * 60 * 1000;
 const key = homeId => `hvac_source_${homeId}`;
 const readingKey = homeId => `mqtt_hvac_${homeId}`;
+const sourceCache = new Map();
+let mqttHomesCache = { at: 0, ids: null };
 
 const LIVE_FIDS = [
     '0x044c', '0x044d', '0x044e', '0x044f', '0x0450', '0x0452', '0x0457', '0x0458',
@@ -12,9 +16,23 @@ const LIVE_FIDS = [
 
 const LIVE_COLUMNS = LIVE_FIDS.map(fid => `field_${fid.slice(2)}`);
 
+function rememberSource(homeId, source) {
+    sourceCache.set(String(homeId), { source, at: Date.now() });
+    mqttHomesCache = { at: 0, ids: null };
+}
+
+function resetCache() {
+    sourceCache.clear();
+    mqttHomesCache = { at: 0, ids: null };
+}
+
 async function getSource(db, homeId) {
+    const cached = sourceCache.get(String(homeId));
+    if (cached && Date.now() - cached.at < SOURCE_TTL_MS) return cached.source;
     const [rows] = await db.getPool().execute('SELECT value FROM server_settings WHERE `key` = ?', [key(homeId)]);
-    return rows[0]?.value === 'mqtt' ? 'mqtt' : 'device';
+    const source = rows[0]?.value === 'mqtt' ? 'mqtt' : 'device';
+    sourceCache.set(String(homeId), { source, at: Date.now() });
+    return source;
 }
 
 async function setSource(db, homeId, source) {
@@ -23,6 +41,21 @@ async function setSource(db, homeId, source) {
         'INSERT INTO server_settings (`key`, value, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE value = VALUES(value), updated_at = VALUES(updated_at)',
         [key(homeId), source, new Date().toISOString()]
     );
+    rememberSource(homeId, source);
+}
+
+async function mqttHomeIds(db, now = Date.now()) {
+    if (mqttHomesCache.ids && now - mqttHomesCache.at < MQTT_HOMES_TTL_MS) return mqttHomesCache.ids;
+    const [rows] = await db.getPool().execute(
+        "SELECT `key`, value FROM server_settings WHERE `key` LIKE 'hvac_source_%' AND value = 'mqtt'"
+    );
+    const ids = [];
+    for (const row of rows) {
+        const homeId = Number(String(row.key).replace('hvac_source_', ''));
+        if (Number.isSafeInteger(homeId)) ids.push(homeId);
+    }
+    mqttHomesCache = { at: now, ids };
+    return ids;
 }
 
 async function getLastMqttAt(db, homeId) {
@@ -62,6 +95,8 @@ function isStale(lastMqttAt, now = Date.now()) {
 module.exports = {
     getSource,
     setSource,
+    mqttHomeIds,
+    resetCache,
     getLastMqttAt,
     touchMqtt,
     stripLiveFields,

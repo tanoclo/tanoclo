@@ -473,7 +473,7 @@ async function buildHvacConfigTLV(homeId) {
     if (rows.length === 0) return null;
 
     const r = rows[0];
-    const fields = {};
+    let fields = {};
     const mapping = {
         '0x044c': 'field_044c',
         '0x044d': 'field_044d',
@@ -501,12 +501,16 @@ async function buildHvacConfigTLV(homeId) {
         '0x0465': 'field_0465',
         '0x0481': 'field_0481'
     };
-    const mqttOwned = await hvacSource.getSource({ getPool }, homeId) === 'mqtt';
     for (const [fid, col] of Object.entries(mapping)) {
-        if (r[col] !== null && r[col] !== undefined) {
-            if (mqttOwned && hvacSource.LIVE_FIDS.includes(fid)) continue;
-            fields[fid] = r[col];
-        }
+        if (r[col] !== null && r[col] !== undefined) fields[fid] = r[col];
+    }
+    const mqttOwned = await hvacSource.getSource({ getPool }, homeId) === 'mqtt';
+    if (mqttOwned) {
+        // Reported live values stay on the MQTT feed and are not written back
+        // into this GET. 0x0450 is the boiler's reported control setpoint and
+        // 0x044f is its reported outside temperature. The central-heating flow
+        // target is circuit 0x2040, built by buildCircuitConfigTLV.
+        fields = hvacSource.stripLiveFields(fields);
     }
 
     // When Zone 0 (DHW) schedule is OFF, suppress 0x045b to 0.0 to shut down OpenTherm DHW keep-warm

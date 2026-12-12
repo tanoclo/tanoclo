@@ -1,11 +1,13 @@
 'use strict';
-const { ingestHvac, clearStaleHomes } = require('../lib/mqtt-hvac');
+
+const { ingestHvac, clearStaleHomes, STALE_CLEAR } = require('../lib/mqtt-hvac');
 const hvac = require('../lib/hvac-source');
 
 const now = Date.parse('2026-12-10T12:00:00Z');
 let values, heating, circuits, measurements, db, publishHvacTelemetry;
 
 beforeEach(() => {
+    hvac.resetCache();
     values = new Map([['hvac_source_1', 'mqtt']]);
     heating = new Map();
     circuits = new Map([[1, [1]]]);
@@ -67,6 +69,7 @@ test('device source and invalid payloads are ignored', async () => {
     values.set('hvac_source_1', 'device');
     expect(await ingestHvac(db, { publishHvacTelemetry }, 'tado/tanoclo/h/1/hvac/telemetry', '{"flame":true}', now)).toBe(false);
     values.set('hvac_source_1', 'mqtt');
+    hvac.resetCache();
     expect(await ingestHvac(db, null, 'tado/tanoclo/h/1/hvac/telemetry', '{"flame":"yes"}', now)).toBe(false);
     expect(await ingestHvac(db, null, 'tado/tanoclo/h/1/boiler/telemetry', '{"flame":true}', now)).toBe(false);
     expect(await ingestHvac(db, null, 'tado/tanoclo/h/1/hvac/telemetry', '{"modulation":150}', now)).toBe(false);
@@ -88,7 +91,7 @@ test('stale clear zeros flame once after silence', async () => {
     values.set('mqtt_hvac_1', JSON.stringify({ observed_at: new Date(now - 6 * 60 * 1000).toISOString() }));
     heating.set(1, { field_0457: 1, field_0452: 40 });
     await clearStaleHomes(db, { publishHvacTelemetry }, now);
-    expect(db.upsertHeatingSystem).toHaveBeenCalledWith(1, { '0x0457': 0, '0x0452': null });
+    expect(db.upsertHeatingSystem).toHaveBeenCalledWith(1, STALE_CLEAR);
     heating.set(1, { field_0457: 0, field_0452: null });
     db.upsertHeatingSystem.mockClear();
     await clearStaleHomes(db, { publishHvacTelemetry }, now);
@@ -96,6 +99,39 @@ test('stale clear zeros flame once after silence', async () => {
 });
 
 test('stripLiveFields keeps config-only FIDs', () => {
-    const stripped = hvac.stripLiveFields({ '0x044c': 50, '0x045b': 45, '0x015d': 2, '0x046f': 75 });
+    const stripped = hvac.stripLiveFields({ '0x044c': 50, '0x0450': 42, '0x044f': 6, '0x045b': 45, '0x015d': 2, '0x046f': 75 });
     expect(stripped).toEqual({ '0x045b': 45, '0x015d': 2, '0x046f': 75 });
+    expect(hvac.LIVE_FIDS.includes('0x2040')).toBe(false);
+});
+
+test('an out-of-range field is logged and drops the whole message', async () => {
+    const lines = [];
+    const original = console.log;
+    console.log = line => lines.push(String(line));
+    try {
+        const ok = await ingestHvac(db, null, 'tado/tanoclo/h/1/hvac/telemetry', JSON.stringify({ flame: true, modulation: 150 }), now);
+        expect(ok).toBe(false);
+        expect(db.upsertHeatingSystem).not.toHaveBeenCalled();
+        expect(lines.some(line => line.includes('[WARN]') && line.includes('modulation'))).toBe(true);
+    } finally {
+        console.log = original;
+    }
+});
+
+test('stale clear also drops a leftover flow temperature', async () => {
+    values.set('mqtt_hvac_1', JSON.stringify({ observed_at: new Date(now - 6 * 60 * 1000).toISOString() }));
+    heating.set(1, { field_0457: 0, field_0452: null, field_044c: 48.2 });
+    await clearStaleHomes(db, { publishHvacTelemetry }, now);
+    expect(db.upsertHeatingSystem).toHaveBeenCalledWith(1, STALE_CLEAR);
+    expect(STALE_CLEAR['0x0450']).toBeUndefined();
+});
+
+test('getSource reuses a reading until setSource replaces it', async () => {
+    const reads = () => db.getPool().execute.mock.calls.filter(call => String(call[0]).startsWith('SELECT value')).length;
+    const before = reads();
+    expect(await hvac.getSource(db, 1)).toBe('mqtt');
+    expect(await hvac.getSource(db, 1)).toBe('mqtt');
+    expect(reads() - before).toBe(1);
+    await hvac.setSource(db, 1, 'device');
+    expect(await hvac.getSource(db, 1)).toBe('device');
 });

@@ -77,7 +77,8 @@ function start({ broadcastTime, broadcastRfKey, pushZoneOverlayDelete, pushSched
     // 1. Device Disconnect Check (Every 1 minute)
     _intervals.push(setInterval(checkInactiveDevices, 60 * 1000));
 
-    // 1b. Clear stale MQTT HVAC flame/modulation (Every 1 minute)
+    // 1b. Clear stale MQTT HVAC live readings (Every 1 minute).
+    // The home list is cached, so this stays quiet while every home is on device.
     _intervals.push(setInterval(() => {
         require('./mqtt-hvac').clearStaleHomes(db, _mqttPublisher).catch(e => log('debug', `[cron] HVAC MQTT stale clear error: ${e.message}`));
     }, 60 * 1000));
