@@ -316,7 +316,7 @@ async function handleMessage(ws, message, isBinary, isDownlink = false) {
             devices: emulatedDevices,
         });
         if (keepLocal) {
-            emulatedLocalReplies.remember(coapMsg.mid, coapMsg.token);
+            emulatedLocalReplies.remember(ws, frame.ipv6, coapMsg.mid, coapMsg.token);
             log('info', 'Emulated uplink kept on TaNoClo');
         } else {
             if (await shouldBlockProxyMessage(modifiedData, 'UP')) return;
@@ -852,16 +852,8 @@ _refreshIpv6ToDeviceTimer = setInterval(async () => {
 _refreshIpv6ToDeviceTimer.unref();
 
 
-async function loadEmulatedDevices() {
-    try {
-        const [rows] = await db.getPool().execute(
-            'SELECT serial_no, ipv6_address FROM emulated_devices'
-        );
-        return rows || [];
-    } catch (e) {
-        log('debug', `Emulated device lookup failed: ${e.message}`);
-        return [];
-    }
+function loadEmulatedDevices() {
+    return emulatedLocalReplies.loadEmulatedDevices(db, log);
 }
 
 module.exports = {

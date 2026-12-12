@@ -7,12 +7,24 @@
  * bridge would only ever see the cloud's error. These helpers recognise an
  * uplink that belongs to a row in emulated_devices and let the matching local
  * reply through.
+ *
+ * Limitation: only that matching reply is let through. A request TaNoClo
+ * itself starts on a proxied socket (a command or a config push) is still
+ * dropped in sendWrappedCoAP. A follow-up response with a new message id,
+ * such as an empty ACK and then a separate payload, is dropped too. That is
+ * enough for a sensor-only RU, which only answers the bridge.
  */
 
 'use strict';
 
-const pending = new Set();
+const pending = new Map();
 const MAX_PENDING = 256;
+const PENDING_TTL_MS = 30 * 1000;
+const DEVICE_TTL_MS = 30 * 1000;
+const socketIds = new WeakMap();
+let nextSocketId = 1;
+let cachedDevices = null;
+let cachedAt = 0;
 
 function tokenHex(token) {
     if (!token) return '';
@@ -20,22 +32,45 @@ function tokenHex(token) {
     return String(token);
 }
 
-function keyFor(mid, token) {
-    return `${mid}:${tokenHex(token)}`;
+function socketKey(ws) {
+    if (!ws || typeof ws !== 'object') return '0';
+    let id = socketIds.get(ws);
+    if (!id) {
+        id = String(nextSocketId++);
+        socketIds.set(ws, id);
+    }
+    return id;
 }
 
-function remember(mid, token) {
-    const key = keyFor(mid, token);
-    pending.add(key);
+function keyFor(ws, ipv6, mid, token) {
+    return `${socketKey(ws)}|${ipv6 || ''}|${mid}|${tokenHex(token)}`;
+}
+
+function prune(now) {
+    for (const [key, expires] of pending) {
+        if (expires <= now) pending.delete(key);
+    }
+}
+
+function remember(ws, ipv6, mid, token, now = Date.now()) {
+    prune(now);
+    const key = keyFor(ws, ipv6, mid, token);
+    pending.delete(key);
+    pending.set(key, now + PENDING_TTL_MS);
     while (pending.size > MAX_PENDING) {
-        const oldest = pending.values().next().value;
+        const oldest = pending.keys().next().value;
         pending.delete(oldest);
     }
 }
 
-function consume(mid, token) {
-    const key = keyFor(mid, token);
-    if (!pending.has(key)) return false;
+function consume(ws, ipv6, mid, token, now = Date.now()) {
+    prune(now);
+    const key = keyFor(ws, ipv6, mid, token);
+    const expires = pending.get(key);
+    if (!expires || expires <= now) {
+        pending.delete(key);
+        return false;
+    }
     pending.delete(key);
     return true;
 }
@@ -79,34 +114,51 @@ function ipv6ToBytes(expanded) {
     return buf;
 }
 
+function isPairFoundPath(uri) {
+    return String(uri || '').split('/').filter(Boolean)
+        .some(part => part === 'found' || part === 'PAIR_FOUND');
+}
+
 /**
  * True when this uplink is from, or about, an emulated device.
  * PAIR_FOUND is sent by the bridge, so the device is identified by the
- * 16-byte IPv6 inside the payload. Later requests come from the device
- * itself (source address) or name it in the URI.
+ * 16-byte IPv6 that follows the 0x05 0x10 tag. Later requests come from the
+ * device itself (source address) or name it in the URI. Other payloads that
+ * merely list child addresses, such as neighbour reports, stay proxied.
  */
 function matchesEmulatedUplink({ uri, sourceIpv6, payload, devices }) {
     const path = uri || '';
-    let src = '';
-    try {
-        src = expandIpv6(sourceIpv6);
-    } catch (e) {
-        src = '';
-    }
+    const src = expandIpv6(sourceIpv6);
     const body = Buffer.isBuffer(payload) ? payload : Buffer.alloc(0);
+    const pairFound = isPairFoundPath(path);
     for (const dev of devices || []) {
         if (dev.serial_no && path.includes(dev.serial_no)) return true;
-        let ip = '';
-        try {
-            ip = expandIpv6(dev.ipv6_address);
-        } catch (e) {
-            continue;
-        }
+        const ip = expandIpv6(dev.ipv6_address);
         if (!ip) continue;
         if (src && src === ip) return true;
-        if (body.includes(ipv6ToBytes(ip))) return true;
+        if (pairFound && body.includes(Buffer.concat([Buffer.from([0x05, 0x10]), ipv6ToBytes(ip)]))) return true;
     }
     return false;
+}
+
+function invalidateEmulatedDevices() {
+    cachedDevices = null;
+    cachedAt = 0;
+}
+
+async function loadEmulatedDevices(db, log, now = Date.now()) {
+    if (cachedDevices && now - cachedAt < DEVICE_TTL_MS) return cachedDevices;
+    try {
+        const [rows] = await db.getPool().execute(
+            'SELECT serial_no, ipv6_address FROM emulated_devices'
+        );
+        cachedDevices = rows || [];
+        cachedAt = now;
+        return cachedDevices;
+    } catch (e) {
+        if (typeof log === 'function') log('debug', `Emulated device lookup failed: ${e.message}`);
+        return [];
+    }
 }
 
 module.exports = {
@@ -114,4 +166,8 @@ module.exports = {
     consume,
     expandIpv6,
     matchesEmulatedUplink,
+    loadEmulatedDevices,
+    invalidateEmulatedDevices,
+    PENDING_TTL_MS,
+    DEVICE_TTL_MS,
 };

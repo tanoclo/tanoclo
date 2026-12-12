@@ -200,7 +200,7 @@ function sendWrappedCoAP(ws, coapBytes, peerInfo, directionU16) {
                 if (uriPathStr && (uriPathStr === 'd/reboot' || uriPathStr.endsWith('/reboot') || uriPathStr.includes('reboot'))) {
                     isReboot = true;
                 }
-                if (emulatedLocalReplies.consume(coapMsg.mid, coapMsg.token)) {
+                if (emulatedLocalReplies.consume(ws, peerInfo.ipv6, coapMsg.mid, coapMsg.token)) {
                     forceLocal = true;
                     log('info', 'Local reply sent for emulated device');
                 }

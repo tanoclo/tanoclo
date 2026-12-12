@@ -9,6 +9,9 @@ const {
     consume,
     expandIpv6,
     matchesEmulatedUplink,
+    loadEmulatedDevices,
+    invalidateEmulatedDevices,
+    PENDING_TTL_MS,
 } = require('../lib/emulated-local-replies');
 
 const EMU = {
@@ -53,11 +56,47 @@ describe('emulated local replies on a proxied home', () => {
         })).toBe(false);
     });
 
-    test('a remembered mid and token is consumed once', () => {
+    test('a neighbour list that contains the emulated IPv6 stays proxied', () => {
+        const ip = Buffer.from(expandIpv6(EMU.ipv6_address).split(':').map(p => parseInt(p, 16)).flatMap(n => [(n >> 8) & 0xff, n & 0xff]));
+        expect(matchesEmulatedUplink({
+            uri: 'd/IB0774640640/neighbors',
+            sourceIpv6: 'fe80::bridge',
+            payload: Buffer.concat([Buffer.from([0x01, 0xd2]), ip]),
+            devices: [EMU],
+        })).toBe(false);
+    });
+
+    test('a remembered reply is consumed once for the same socket', () => {
         const token = Buffer.from([0xab, 0xcd]);
-        remember(42, token);
-        expect(consume(42, token)).toBe(true);
-        expect(consume(42, token)).toBe(false);
-        expect(consume(43, token)).toBe(false);
+        const ws = {};
+        remember(ws, 'fe80::bridge', 42, token);
+        expect(consume({}, 'fe80::bridge', 42, token)).toBe(false);
+        expect(consume(ws, 'fe80::other', 42, token)).toBe(false);
+        expect(consume(ws, 'fe80::bridge', 42, token)).toBe(true);
+        expect(consume(ws, 'fe80::bridge', 42, token)).toBe(false);
+        expect(consume(ws, 'fe80::bridge', 43, token)).toBe(false);
+    });
+
+    test('a remembered reply expires', () => {
+        const token = Buffer.from([0x01]);
+        const ws = {};
+        const at = 1_700_000_000_000;
+        remember(ws, 'fe80::bridge', 7, token, at);
+        expect(consume(ws, 'fe80::bridge', 7, token, at + PENDING_TTL_MS - 1)).toBe(true);
+        remember(ws, 'fe80::bridge', 7, token, at);
+        expect(consume(ws, 'fe80::bridge', 7, token, at + PENDING_TTL_MS)).toBe(false);
+    });
+
+    test('the emulated device list is cached until it is invalidated', async () => {
+        invalidateEmulatedDevices();
+        const execute = vi.fn(async () => [[{ serial_no: 'RU1', ipv6_address: 'fe80::1' }]]);
+        const db = { getPool: () => ({ execute }) };
+        const at = 1_700_000_000_000;
+        await loadEmulatedDevices(db, () => {}, at);
+        await loadEmulatedDevices(db, () => {}, at + 1000);
+        expect(execute).toHaveBeenCalledTimes(1);
+        invalidateEmulatedDevices();
+        await loadEmulatedDevices(db, () => {}, at + 1000);
+        expect(execute).toHaveBeenCalledTimes(2);
     });
 });
