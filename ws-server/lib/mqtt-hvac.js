@@ -136,6 +136,9 @@ async function clearStaleHomes(db, publisher, now = Date.now()) {
     for (const homeId of homeIds) {
         const lastAt = await hvacSource.getLastMqttAt(db, homeId);
         if (!hvacSource.isStale(lastAt, now)) continue;
+        // The clear overwrites live boiler data. Re-read the source without the
+        // cache first, so a home just switched back to device is never wiped.
+        if (await hvacSource.getSource(db, homeId, { fresh: true }) !== 'mqtt') continue;
 
         const [hsRows] = await pool.execute(
             'SELECT field_0457, field_0452, field_044c, field_044d, field_0462, field_0460 FROM heating_systems WHERE home_id = ? LIMIT 1',

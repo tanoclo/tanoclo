@@ -26,9 +26,9 @@ function resetCache() {
     mqttHomesCache = { at: 0, ids: null };
 }
 
-async function getSource(db, homeId) {
+async function getSource(db, homeId, { fresh = false } = {}) {
     const cached = sourceCache.get(String(homeId));
-    if (cached && Date.now() - cached.at < SOURCE_TTL_MS) return cached.source;
+    if (!fresh && cached && Date.now() - cached.at < SOURCE_TTL_MS) return cached.source;
     const [rows] = await db.getPool().execute('SELECT value FROM server_settings WHERE `key` = ?', [key(homeId)]);
     const source = rows[0]?.value === 'mqtt' ? 'mqtt' : 'device';
     sourceCache.set(String(homeId), { source, at: Date.now() });
@@ -42,6 +42,13 @@ async function setSource(db, homeId, source) {
         [key(homeId), source, new Date().toISOString()]
     );
     rememberSource(homeId, source);
+    // The REST API runs in a forked child with its own copy of these caches;
+    // the telemetry handlers, MQTT ingest and cron run in the parent.
+    if (process.env.IS_CHILD_PROCESS === 'true' && typeof process.send === 'function') {
+        try {
+            process.send({ type: 'HVAC_SOURCE_CHANGED', homeId: String(homeId), source });
+        } catch (_) { /* parent gone; its caches expire on their own */ }
+    }
 }
 
 async function mqttHomeIds(db, now = Date.now()) {
@@ -93,6 +100,7 @@ function isStale(lastMqttAt, now = Date.now()) {
 }
 
 module.exports = {
+    rememberSource,
     getSource,
     setSource,
     mqttHomeIds,

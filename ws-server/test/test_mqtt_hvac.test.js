@@ -1,5 +1,8 @@
 'use strict';
 
+const path = require('path');
+const { fork } = require('child_process');
+
 const { ingestHvac, clearStaleHomes, STALE_CLEAR } = require('../lib/mqtt-hvac');
 const hvac = require('../lib/hvac-source');
 
@@ -134,4 +137,44 @@ test('getSource reuses a reading until setSource replaces it', async () => {
     expect(reads() - before).toBe(1);
     await hvac.setSource(db, 1, 'device');
     expect(await hvac.getSource(db, 1)).toBe('device');
+});
+
+test('stale clear skips a home whose source just went back to device', async () => {
+    // Warm the cached home list while the home is on mqtt, then switch it in
+    // the database only (as the API child process does).
+    expect(await hvac.mqttHomeIds(db, now)).toEqual([1]);
+    values.set('hvac_source_1', 'device');
+    values.set('mqtt_hvac_1', JSON.stringify({ observed_at: new Date(now - 6 * 60 * 1000).toISOString() }));
+    heating.set(1, { field_0457: 1, field_0452: 40, field_044c: 55 });
+    await clearStaleHomes(db, { publishHvacTelemetry }, now + 1000);
+    expect(db.upsertHeatingSystem).not.toHaveBeenCalled();
+    expect(publishHvacTelemetry).not.toHaveBeenCalled();
+});
+
+test('a source change in the forked API process reaches the parent', async () => {
+    expect(await hvac.getSource(db, 1)).toBe('mqtt');
+    expect(await hvac.mqttHomeIds(db, Date.now())).toEqual([1]);
+    const child = fork(path.join(__dirname, 'fixtures', 'set_hvac_source_child.js'), ['device'], {
+        env: { ...process.env, IS_CHILD_PROCESS: 'true' },
+        stdio: 'ignore',
+    });
+    const msg = await new Promise((resolve, reject) => {
+        child.once('message', resolve);
+        child.once('error', reject);
+        child.once('exit', code => code && reject(new Error(`child exited ${code}`)));
+    });
+    child.kill();
+    expect(msg).toEqual({ type: 'HVAC_SOURCE_CHANGED', homeId: '1', source: 'device' });
+    // The parent's caches still say mqtt until it handles the message ...
+    expect(await hvac.getSource(db, 1)).toBe('mqtt');
+    // ... which server.js does like this:
+    hvac.rememberSource(msg.homeId, msg.source);
+    expect(await hvac.getSource(db, 1)).toBe('device');
+    values.set('hvac_source_1', 'device');
+    expect(await hvac.mqttHomeIds(db, Date.now())).toEqual([]);
+});
+
+test('server.js handles HVAC_SOURCE_CHANGED', () => {
+    const src = require('fs').readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    expect(src).toMatch(/case 'HVAC_SOURCE_CHANGED':[\s\S]{0,200}rememberSource\(msg\.homeId, msg\.source\)/);
 });
