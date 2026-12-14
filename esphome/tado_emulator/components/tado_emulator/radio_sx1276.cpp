@@ -240,6 +240,9 @@ bool SX1276Radio::send_frame(const uint8_t *frame, size_t len) {
   flush_fifo();
   write_reg(REG_OP_MODE, 0x05);
   restart_rx();
+  // The FIFO was flushed and RX restarted, so a frame identical to the last
+  // delivery is now a real retry (e.g. our ACK was lost), not a stale copy.
+  delivered_len_ = 0;
 
   xSemaphoreGive(spi_mutex_);
   return true;
