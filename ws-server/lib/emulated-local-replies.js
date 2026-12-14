@@ -141,9 +141,17 @@ function matchesEmulatedUplink({ uri, sourceIpv6, payload, devices }) {
     return false;
 }
 
-function invalidateEmulatedDevices() {
+// The REST API runs in a forked child process with its own copy of this
+// module, while the message router uses the parent's. A create or delete in
+// the API therefore also tells the parent to drop its cached list.
+function invalidateEmulatedDevices({ notifyParent = true } = {}) {
     cachedDevices = null;
     cachedAt = 0;
+    if (notifyParent && process.env.IS_CHILD_PROCESS === 'true' && typeof process.send === 'function') {
+        try {
+            process.send({ type: 'INVALIDATE_EMULATED_DEVICES' });
+        } catch (_) { /* parent gone; its cache expires on its own */ }
+    }
 }
 
 async function loadEmulatedDevices(db, log, now = Date.now()) {

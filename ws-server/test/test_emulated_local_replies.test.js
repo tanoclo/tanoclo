@@ -4,6 +4,8 @@
  */
 'use strict';
 
+const path = require('path');
+const { fork } = require('child_process');
 const {
     remember,
     consume,
@@ -98,5 +100,59 @@ describe('emulated local replies on a proxied home', () => {
         invalidateEmulatedDevices();
         await loadEmulatedDevices(db, () => {}, at + 1000);
         expect(execute).toHaveBeenCalledTimes(2);
+    });
+
+    test('an invalidation in the forked API process reaches the parent', async () => {
+        // server.js forks api/server.js; the API clears its own copy of the
+        // cache, and must tell the parent, where the message router reads it.
+        invalidateEmulatedDevices();
+        const rows = [{ serial_no: 'RU1', ipv6_address: 'fe80::1' }];
+        const execute = vi.fn(async () => [rows.slice()]);
+        const db = { getPool: () => ({ execute }) };
+        const at = Date.now();
+        expect(await loadEmulatedDevices(db, () => {}, at)).toHaveLength(1);
+
+        rows.push({ serial_no: 'RU2', ipv6_address: 'fe80::2' });
+        const child = fork(path.join(__dirname, 'fixtures', 'invalidate_emulated_child.js'), [], {
+            env: { ...process.env, IS_CHILD_PROCESS: 'true' },
+            stdio: 'ignore',
+        });
+        const msg = await new Promise((resolve, reject) => {
+            child.once('message', resolve);
+            child.once('error', reject);
+            child.once('exit', code => code && reject(new Error(`child exited ${code}`)));
+        });
+        child.kill();
+        expect(msg).toEqual({ type: 'INVALIDATE_EMULATED_DEVICES' });
+
+        // Without the parent handling the message, the list is still stale.
+        expect(await loadEmulatedDevices(db, () => {}, at + 1000)).toHaveLength(1);
+        // server.js handles it like this:
+        invalidateEmulatedDevices({ notifyParent: false });
+        expect(await loadEmulatedDevices(db, () => {}, at + 1000)).toHaveLength(2);
+    });
+
+    test('server.js handles INVALIDATE_EMULATED_DEVICES', () => {
+        const src = require('fs').readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+        expect(src).toMatch(/case 'INVALIDATE_EMULATED_DEVICES':[\s\S]{0,200}invalidateEmulatedDevices\(\{ notifyParent: false \}\)/);
+    });
+
+    test('the parent process does not message itself', () => {
+        const send = vi.fn();
+        const saved = { send: process.send, env: process.env.IS_CHILD_PROCESS };
+        process.send = send;
+        delete process.env.IS_CHILD_PROCESS;
+        try {
+            invalidateEmulatedDevices();
+            expect(send).not.toHaveBeenCalled();
+            process.env.IS_CHILD_PROCESS = 'true';
+            invalidateEmulatedDevices({ notifyParent: false });
+            expect(send).not.toHaveBeenCalled();
+            invalidateEmulatedDevices();
+            expect(send).toHaveBeenCalledWith({ type: 'INVALIDATE_EMULATED_DEVICES' });
+        } finally {
+            process.send = saved.send;
+            if (saved.env === undefined) delete process.env.IS_CHILD_PROCESS; else process.env.IS_CHILD_PROCESS = saved.env;
+        }
     });
 });
