@@ -245,6 +245,14 @@ bool SX1276Radio::send_frame(const uint8_t *frame, size_t len) {
   return true;
 }
 
+// A PayloadReady still asserted this long after a delivery is the same frame
+// left in the FIFO, not a new one: flush and RestartRx. An identical frame
+// seen again within this window of its delivery is that stale copy. A real
+// retransmission needs a fresh preamble and the whole frame on air again, and
+// the bridge first waits out its ACK timeout, so a MAC retry the window drops
+// is followed by the bridge's next retry or its CoAP retransmission.
+static constexpr uint32_t STALE_FIFO_MS = 30;
+
 bool SX1276Radio::read_rx_packet(RxPacket &pkt) {
   if (xSemaphoreTake(spi_mutex_, pdMS_TO_TICKS(5)) != pdTRUE) return false;
 
@@ -267,7 +275,7 @@ bool SX1276Radio::read_rx_packet(RxPacket &pkt) {
   if (packet_latched_) {
     if (!payload_ready || fifo_empty) {
       packet_latched_ = false;
-    } else if (millis() - packet_latched_ms_ > 30) {
+    } else if (millis() - packet_latched_ms_ > STALE_FIFO_MS) {
       flush_fifo();
       write_reg(REG_IRQ_FLAGS_2, 0xFF);
       restart_rx();
@@ -284,6 +292,19 @@ bool SX1276Radio::read_rx_packet(RxPacket &pkt) {
     packet_latched_ = false;
     xSemaphoreGive(spi_mutex_);
     return false;
+  }
+
+  // DIO2 (SyncAddress) wakes this task as a frame starts, before the length
+  // byte is in the FIFO. The length byte follows the sync word within
+  // ~160 us at 50 kbps, so wait up to 1 ms for it rather than the next poll.
+  if (fifo_empty && (irq1 & 0x01) != 0) {
+    uint32_t sync_wait = micros();
+    while (micros() - sync_wait < 1000) {
+      irq2 = read_reg(REG_IRQ_FLAGS_2);
+      if ((irq2 & 0x40) == 0) break;
+      delayMicroseconds(20);
+    }
+    fifo_empty = (irq2 & 0x40) != 0;
   }
 
   if (fifo_empty) {
@@ -395,18 +416,25 @@ bool SX1276Radio::read_rx_packet(RxPacket &pkt) {
     return false;
   }
 
-  // The same beacon comes back on the next poll after PayloadReady drops
-  // (observed ~140 identical copies/s). Suppress that replay, keep a new
-  // header immediately.
-  bool replay = packet_latched_len_ == len && len >= 4 &&
-                std::memcmp(pkt.data, packet_latched_sig_, 4) == 0 &&
-                (millis() - packet_latched_ms_ < 500);
-  std::memcpy(packet_latched_sig_, pkt.data, 4);
-  packet_latched_len_ = len;
-  packet_latched_ms_ = millis();
+  // The same frame can come back on the next poll after PayloadReady drops
+  // (observed ~140 identical copies/s). Drop a byte-identical copy within
+  // STALE_FIFO_MS of its delivery. The window is anchored on the delivery and
+  // the whole frame is compared, so a bridge MAC retry after that window (same
+  // seq, same bytes) is delivered and ACKed again, and any other frame is
+  // delivered at once. The FIFO is flushed here; RestartRx is left to the
+  // latch above, which fires if PayloadReady stays set past STALE_FIFO_MS.
+  uint32_t now_ms = millis();
+  bool replay = delivered_len_ == len && (now_ms - delivered_ms_) < STALE_FIFO_MS &&
+                std::memcmp(pkt.data, delivered_buf_, len) == 0;
+  if (!replay) {
+    std::memcpy(delivered_buf_, pkt.data, len);
+    delivered_len_ = len;
+    delivered_ms_ = now_ms;
+  }
   write_reg(REG_IRQ_FLAGS_2, 0xFF);
   flush_fifo();
   packet_latched_ = true;
+  packet_latched_ms_ = now_ms;
   if (replay) {
     xSemaphoreGive(spi_mutex_);
     return false;

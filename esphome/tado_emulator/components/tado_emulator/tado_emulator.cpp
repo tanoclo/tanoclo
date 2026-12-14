@@ -27,9 +27,10 @@ static void strip_verified_crc(const uint8_t *frame, std::vector<uint8_t> &pt) {
 }
 
 // Full hex, 24 bytes per line, so a token body is not cut at 48 bytes.
+// Capture dumps carry pairing material (op key, auth/token bodies): VERBOSE only.
 static void log_hex_full(const char *label, const uint8_t *data, size_t len) {
   if (data == nullptr || len == 0) {
-    ESP_LOGI(TAG, "%s empty", label);
+    ESP_LOGV(TAG, "%s empty", label);
     return;
   }
   char line[80];
@@ -39,7 +40,7 @@ static void log_hex_full(const char *label, const uint8_t *data, size_t len) {
     for (size_t i = 0; i < n && bn + 2 < sizeof(line); i++) {
       bn += snprintf(line + bn, sizeof(line) - bn, "%02X", data[off + i]);
     }
-    ESP_LOGI(TAG, "%s +%u/%u %s", label, (unsigned) off, (unsigned) len, line);
+    ESP_LOGV(TAG, "%s +%u/%u %s", label, (unsigned) off, (unsigned) len, line);
   }
 }
 
@@ -149,6 +150,9 @@ void TadoEmulatorComponent::setup() {
   // Load registered emulated devices from NVS
   load_from_nvs();
   for (const auto &dev : devices_) {
+    // capture: true with a stored network key boots listen-only: this board
+    // then never transmits, so its emulated RUs stop reporting until the key
+    // is cleared ({"clear_nvs": true}) or capture is turned off.
     if (capture_ && dev.get_config().has_op_key) {
       sniff_only_ = true;
       ESP_LOGI(TAG, "Network key held by %s: transmit off, listen only", dev.get_config().serial_no.c_str());
@@ -366,44 +370,54 @@ void TadoEmulatorComponent::process_queued_packet(const RxPacket &pkt) {
             std::memcpy(mac.src_mac + 5, decrypted.data(), 3);
           }
 
-          bool was_operational = (cfg.state == STATE_OPERATIONAL);
-          bool had_op_key = cfg.has_op_key;
-          bool had_token = cfg.has_session_token;
+          // cfg is a reference to the live config, so take a copy to compare
+          // against after the frame is processed.
+          const EmulatedDeviceConfig before = cfg;
+          bool was_operational = (before.state == STATE_OPERATIONAL);
+          bool had_op_key = before.has_op_key;
+          bool had_token = before.has_session_token;
           std::vector<OutboundFrame> outbound;
           dev.process_inbound_decrypted(mac, decrypted.data(), decrypted.size(), outbound, active_key);
-          if (!had_op_key && dev.get_config().has_op_key) {
-            save_to_nvs();
-            ESP_LOGI(TAG, "Network key received for %s and saved", dev.get_config().serial_no.c_str());
-          }
+          const auto &after = dev.get_config();
+          bool key_arrived = !had_op_key && after.has_op_key;
           // Capture goes listen-only after the join finishes, not when the key
           // arrives: d/pair comes before auth/token on the same join.
-          if (capture_ && !sniff_only_ && !was_operational && dev.get_config().state == STATE_OPERATIONAL) {
+          if (capture_ && !sniff_only_ && !was_operational && after.state == STATE_OPERATIONAL) {
             sniff_only_ = true;
-            ESP_LOGI(TAG, "Capture: %s operational, transmit off, listen only", dev.get_config().serial_no.c_str());
+            ESP_LOGI(TAG, "Capture: %s operational, transmit off, listen only", after.serial_no.c_str());
           }
-          bool config_changed = (!was_operational && dev.get_config().state == STATE_OPERATIONAL) ||
-                                (cfg.zone_id != dev.get_config().zone_id) ||
-                                (cfg.is_measuring_leader != dev.get_config().is_measuring_leader) ||
-                                (cfg.home_id != dev.get_config().home_id) ||
-                                (had_token != dev.get_config().has_session_token) ||
-                                (cfg.setpoint_temp_celsius != dev.get_config().setpoint_temp_celsius) ||
-                                (cfg.zone_mode != dev.get_config().zone_mode) ||
-                                (cfg.pid_kp_raw != dev.get_config().pid_kp_raw) ||
-                                (cfg.pid_ki_raw != dev.get_config().pid_ki_raw) ||
-                                (cfg.pid_kd_raw != dev.get_config().pid_kd_raw);
-          if (config_changed) {
-            save_to_nvs();
-            ESP_LOGI(TAG, "Device %s state/config saved to NVS (zone=%lu, leader=%d, setpoint=%.2fC, mode=%u, Kp=%u, Ki=%u, Kd=%u).",
-                     cfg.serial_no.c_str(), (unsigned long)dev.get_config().zone_id, dev.get_config().is_measuring_leader,
-                     dev.get_config().setpoint_temp_celsius, dev.get_config().zone_mode,
-                     dev.get_config().pid_kp_raw, dev.get_config().pid_ki_raw, dev.get_config().pid_kd_raw);
-          }
+          bool config_changed = (!was_operational && after.state == STATE_OPERATIONAL) ||
+                                (before.zone_id != after.zone_id) ||
+                                (before.is_measuring_leader != after.is_measuring_leader) ||
+                                (before.home_id != after.home_id) ||
+                                (had_token != after.has_session_token) ||
+                                (before.setpoint_temp_celsius != after.setpoint_temp_celsius) ||
+                                (before.zone_mode != after.zone_mode) ||
+                                (before.pid_kp_raw != after.pid_kp_raw) ||
+                                (before.pid_ki_raw != after.pid_ki_raw) ||
+                                (before.pid_kd_raw != after.pid_kd_raw);
+          // Answer first, then write flash: an NVS commit can take tens of ms
+          // and the bridge is waiting for the CoAP reply.
+          bool token_now = !had_token && after.has_session_token;
           for (size_t i = 0; i < outbound.size(); i++) {
             if (i > 0) {
               vTaskDelay(pdMS_TO_TICKS(40));
             }
-            bool token_now = !had_token && dev.get_config().has_session_token;
+            // force=token_now: the auth/token reply that completes a capture
+            // join is still sent although sniff_only_ was just set above.
             transmit_frame(outbound[i], token_now);
+          }
+          if (key_arrived || config_changed) {
+            save_to_nvs();
+          }
+          if (key_arrived) {
+            ESP_LOGI(TAG, "Network key received for %s and saved", after.serial_no.c_str());
+          }
+          if (config_changed) {
+            ESP_LOGI(TAG, "Device %s state/config saved to NVS (zone=%lu, leader=%d, setpoint=%.2fC, mode=%u, Kp=%u, Ki=%u, Kd=%u).",
+                     after.serial_no.c_str(), (unsigned long)after.zone_id, after.is_measuring_leader,
+                     after.setpoint_temp_celsius, after.zone_mode,
+                     after.pid_kp_raw, after.pid_ki_raw, after.pid_kd_raw);
           }
         }
       }
@@ -459,7 +473,7 @@ void TadoEmulatorComponent::process_queued_packet(const RxPacket &pkt) {
                                 (coap.code == COAP_CODE_CONTENT || coap.code == COAP_CODE_CREATED ||
                                  coap.code == 0x80);
             if (pairing_msg || bridge_reply) {
-              ESP_LOGI(TAG, "SNIFF detail path='%s' mid=0x%04X cf=%s payload=%uB",
+              ESP_LOGD(TAG, "SNIFF detail path='%s' mid=0x%04X cf=%s payload=%uB",
                        coap.uri_path.c_str(), coap.mid, cf, (unsigned) coap.payload.size());
               for (const auto &opt : coap.options) {
                 char olab[32];

@@ -3,8 +3,10 @@
  * @brief Semtech SX1276 sub-GHz transceiver HAL for ESPHome / ESP32.
  *
  * Receive path matches the sniffer: drain the FIFO on the fly, RestartRx
- * after TX, overrun, and a stuck preamble, and deliver each packet once.
- * FDEV LSB is 0xA0. Optional DIO2 is the SyncAddress interrupt.
+ * after TX, overrun, a stuck preamble, and a PayloadReady held past
+ * STALE_FIFO_MS, and deliver each packet once. FDEV LSB is 0xA0. Optional
+ * DIO2 is the SyncAddress interrupt: it wakes the radio task, which waits
+ * briefly for the length byte instead of the next 1 ms poll.
  */
 
 #pragma once
@@ -126,8 +128,10 @@ class SX1276Radio {
   // same FIFO bytes (one beacon logged ~140 times/s). Hold until the flag drops.
   bool packet_latched_{false};
   uint32_t packet_latched_ms_{0};
-  uint8_t packet_latched_len_{0};
-  uint8_t packet_latched_sig_[4]{};
+  // Last delivered frame, whole, for the stale-FIFO replay check.
+  uint8_t delivered_len_{0};
+  uint32_t delivered_ms_{0};
+  uint8_t delivered_buf_[128]{};
   SemaphoreHandle_t spi_mutex_{nullptr};
 };
 

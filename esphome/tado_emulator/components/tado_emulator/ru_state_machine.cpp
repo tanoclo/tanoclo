@@ -993,12 +993,8 @@ void RUStateMachine::handle_coap_message(const ParsedCoAP &coap, const ParsedMac
       }
 
       if (got_token) {
-        ESP_LOGI(TAG, "[%s] Acquired session token: %02X%02X%02X%02X%02X%02X%02X%02X",
-                 config_.serial_no.c_str(),
-                 config_.session_token[0], config_.session_token[1],
-                 config_.session_token[2], config_.session_token[3],
-                 config_.session_token[4], config_.session_token[5],
-                 config_.session_token[6], config_.session_token[7]);
+        ESP_LOGI(TAG, "[%s] Acquired session token (%u bytes)", config_.serial_no.c_str(),
+                 (unsigned) sizeof(config_.session_token));
         if (config_.state == STATE_PAIRING_TOKEN) {
           begin_onboarding(outbound_frames);
         }
