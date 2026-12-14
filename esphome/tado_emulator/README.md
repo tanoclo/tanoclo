@@ -22,7 +22,7 @@ tado_emulator:
 
 * `dio2_pin` is optional. When wired, the SyncAddress interrupt wakes the radio task as a frame starts, and it waits up to 1 ms for the length byte instead of the next 1 ms poll, so long frames are drained before the 64-byte FIFO fills.
 * `capture` (default `false`) is listen-only diagnostics. It decrypts other devices' traffic with the stored network key and logs a one-line summary per CoAP message at INFO. Option values and pairing / `auth/token` bodies, which carry key material, are logged only at VERBOSE. Do not share VERBOSE logs from a capture.
-* With `capture: true`, a board that already holds a network key boots listen-only and never transmits, so its emulated room units stop reporting. Turn `capture` off, or erase the key with `{"clear_nvs": true}`, to get them back.
+* With `capture: true`, a board that already holds a network key boots listen-only and never transmits, so its emulated room units stop reporting. Turn `capture` off to get them back. `{"clear_nvs": true}` also works, but it erases the emulated devices along with the key, so each one has to be paired again.
 
 ---
 

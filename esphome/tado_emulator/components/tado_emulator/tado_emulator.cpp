@@ -398,14 +398,11 @@ void TadoEmulatorComponent::process_queued_packet(const RxPacket &pkt) {
                                 (before.pid_kd_raw != after.pid_kd_raw);
           // Answer first, then write flash: an NVS commit can take tens of ms
           // and the bridge is waiting for the CoAP reply.
-          bool token_now = !had_token && after.has_session_token;
           for (size_t i = 0; i < outbound.size(); i++) {
             if (i > 0) {
               vTaskDelay(pdMS_TO_TICKS(40));
             }
-            // force=token_now: the auth/token reply that completes a capture
-            // join is still sent although sniff_only_ was just set above.
-            transmit_frame(outbound[i], token_now);
+            transmit_frame(outbound[i]);
           }
           if (key_arrived || config_changed) {
             save_to_nvs();
