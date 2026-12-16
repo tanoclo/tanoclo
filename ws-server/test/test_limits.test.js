@@ -241,6 +241,47 @@ test('device and room limit rules', async () => {
         assert.strictEqual(z11Res.statusCode, 400);
         assert.strictEqual(z11Res.body.error, 'max_zone_controller_rooms_reached');
 
+        // Wireless receivers are circuit drivers, without a room of their own.
+        await pool.execute(`
+            INSERT INTO devices (serial_no, device_type, home_id, current_fw_version, connection_state, in_pairing_mode, connection_state_timestamp, config_etag, config_etag_real)
+            VALUES ('BP0000000001', 'BP02', ?, '1.0', 1, 0, NOW(), 'configetag123456', 'configetag123456'),
+                   ('BR0000000002', 'BR02', ?, '1.0', 1, 0, NOW(), 'configetag123456', 'configetag123456')
+        `, [testHomeId, testHomeId]);
+        await pool.execute(`
+            INSERT INTO heating_circuits (home_id, number, driver_serial_no)
+            VALUES (?, 1, 'BP0000000001'), (?, 2, 'BR0000000002')
+        `, [testHomeId, testHomeId]);
+        const commands = require('../lib/command-api');
+        const originalRefresh = commands.pushConfigRefresh;
+        const refreshed = [];
+        commands.pushConfigRefresh = async serial => { refreshed.push(serial); };
+        try {
+            for (const [circuitNumber, expected] of [
+                [null, ['BP0000000001']],
+                [2, ['BR0000000002']],
+                [1, ['BP0000000001', 'BR0000000002']],
+                [1, []]
+            ]) {
+                refreshed.length = 0;
+                const response = await makeRequest(port, {
+                    path: `/api/v2/homes/${testHomeId}/zones/${allHeatingZones[0].id}/control/heatingCircuit`,
+                    method: 'PUT',
+                    headers: authHeaders
+                }, JSON.stringify({ circuitNumber }));
+                assert.strictEqual(response.statusCode, 303);
+                assert.deepStrictEqual(refreshed.filter(id => /^B[PR]/.test(id)).sort(), expected);
+                const { getZoneBindingsForDevice } = require('../lib/db-zones/state');
+                const bp = await getZoneBindingsForDevice('BP0000000001');
+                const br = await getZoneBindingsForDevice('BR0000000002');
+                const binding = '02' + Number(allHeatingZones[0].id).toString(16).padStart(2, '0');
+                assert.strictEqual(bp.includes(binding), circuitNumber === 1);
+                assert.strictEqual(br.includes(binding), circuitNumber === 2);
+                assert.strictEqual(br.filter(pair => pair.startsWith('02')).length, circuitNumber === 2 ? 1 : 0);
+            }
+        } finally {
+            commands.pushConfigRefresh = originalRefresh;
+        }
+
         console.log('ALL LIMIT TESTS PASSED!');
     } finally {
         if (server) {

@@ -575,8 +575,20 @@ async function getZoneBindingsForDevice(deviceId) {
             ORDER BY id ASC
         `, [dbDev.home_id]);
 
+        // A wireless receiver may drive only a subset of the home's circuits.
+        // Keep legacy discovery behaviour until the circuit mapping is available.
+        let receiverCircuits = null;
+        if (deviceId.startsWith('BP') || deviceId.startsWith('BR')) {
+            const [circuits] = await p.execute(
+                'SELECT number FROM heating_circuits WHERE home_id = ? AND driver_serial_no = ?',
+                [dbDev.home_id, dbDev.serial_no]
+            );
+            if (circuits.length) receiverCircuits = new Set(circuits.map(c => Number(c.number)));
+        }
+
         const pairObjs = [];
         for (const z of boundZones) {
+            if (receiverCircuits && z.type === 'HEATING' && !receiverCircuits.has(Number(z.heating_circuit))) continue;
             const zoneId = Number(z.id);
             const isMeasuringLeader = (z.measuring_device_serial === currentDeviceSerial);
             const isHotWater = (z.type === 'HOT_WATER');

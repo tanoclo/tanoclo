@@ -102,13 +102,14 @@ router.put('/:homeId/zones/:zoneId/control/heatingCircuit', async (req, res) => 
 
         const pool = db.getPool();
         const [zones] = await pool.execute('SELECT heating_circuit, type FROM zones WHERE id = ? AND home_id = ?', [zoneId, homeId]);
+        let currentVal, newVal;
         if (zones.length > 0) {
             const currentCircuit = zones[0].heating_circuit;
-            const currentVal = (currentCircuit !== null && currentCircuit !== undefined && currentCircuit !== '')
+            currentVal = (currentCircuit !== null && currentCircuit !== undefined && currentCircuit !== '')
                 ? parseInt(currentCircuit, 10)
                 : null;
 
-            let newVal = circuitNumber;
+            newVal = circuitNumber;
             if (newVal === 'none' || newVal === '') newVal = null;
             if (newVal !== null && newVal !== undefined) {
                 newVal = parseInt(newVal, 10);
@@ -146,23 +147,20 @@ router.put('/:homeId/zones/:zoneId/control/heatingCircuit', async (req, res) => 
 
         const commandApi = require('../../../lib/command-api');
 
-        // Fetch RU/Boilers in the home to push config changes (zone bindings list changed)
-        const [ruDevs] = await pool.execute(
-            "SELECT serial_no FROM devices WHERE home_id = ? AND (device_type LIKE 'RU%' OR device_type LIKE 'BU%')",
-            [homeId]
-        );
-        for (const ru of ruDevs) {
-            await commandApi.pushConfigRefresh(ru.serial_no).catch(err => {
-                _log('warn', `Failed to push config refresh to RU ${ru.serial_no} after heating circuit update: ${err.message}`);
-            });
-        }
-
-        // Fetch devices in the affected zone to push config changes (ETags/bindings changed)
-        const [zoneDevs] = await pool.execute(
-            "SELECT serial_no FROM devices WHERE zone_id = ? AND home_id = ?",
-            [zoneId, homeId]
-        );
-        for (const dev of zoneDevs) {
+        // Wireless receivers can be outside the room. Refresh both affected
+        // drivers on reassignment and the previous driver on removal.
+        const [targets] = await pool.execute(`
+            SELECT d.serial_no FROM devices d
+            WHERE d.home_id = ? AND (
+                d.zone_id = ? OR d.device_type LIKE 'RU%' OR d.device_type LIKE 'BU%'
+                OR ((d.device_type LIKE 'BP%' OR d.device_type LIKE 'BR%') AND EXISTS (
+                    SELECT 1 FROM heating_circuits c
+                    WHERE c.home_id = d.home_id AND c.driver_serial_no = d.serial_no
+                      AND c.number IN (?, ?)
+                ))
+            )
+        `, [homeId, zoneId, currentVal, newVal]);
+        for (const dev of targets) {
             await commandApi.pushConfigRefresh(dev.serial_no).catch(err => {
                 _log('warn', `Failed to push config refresh to device ${dev.serial_no} after heating circuit update: ${err.message}`);
             });
