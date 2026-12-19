@@ -279,6 +279,14 @@ To import your existing Tado home structure:
 3.  Open the displayed URL, log in with your Tado credentials, and approve the request.
 4.  TaNoClo automatically imports homes, zones, device registers, schedules, and active users, placing them into your local database.
 
+### 5.1a Setting Up Without the Tado Cloud
+To start from an empty home instead of an import (for example with a bridge that runs a self-hosted firmware):
+1.  In the Setup Portal, open **Homes**, enter a name (and optionally a time zone, default `Europe/Brussels`) under **Add Home**, and click **Add home**. Homes made here get ids from 2000000000 upwards, far above tado's own sequential home ids, so a later import does not collide with them.
+2.  In the new home's row, enter the bridge serial (`IB` and 10 digits, on the label under the bridge) in the **IB Serial** column and click **Add bridge**. The bridge can then authenticate. If the WebSocket whitelist is in use, the bridge and its home are added to it; an empty whitelist stays empty, so every bridge stays allowed.
+3.  Optionally, click **Add a user for this home** (or open **Users**) to create the home's first app user.
+
+The bridge then pairs its devices itself; each device is registered in the bridge's home at its first message.
+
 ### 5.2 Setup & State Capture Flow (Proxy Interception)
 To fully configure your local server with active schedules and zones:
 1.  **Configure local DNS routing**: Redirect `tanoclo.tado.lan` to point to the `ws-server` IP.

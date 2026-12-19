@@ -95,7 +95,15 @@ const DICTIONARIES = {
             seed_button: 'Start Tado Import',
             confirm_reset: 'Reset home config while preserving stats?',
             confirm_delete: 'DANGER: Fully delete home and ALL measurements?',
-            admin_updated: 'Home admin updated successfully'
+            admin_updated: 'Home admin updated successfully',
+            add_home_title: 'Add Home',
+            add_home_hint: 'Create an empty home without the tado cloud, then add its Internet Bridge by serial. The bridge pairs its devices itself.',
+            home_name: 'Home Name',
+            time_zone: 'Time Zone',
+            add_home: 'Add home',
+            add_bridge: 'Add bridge',
+            add_user: 'Add a user for this home',
+            invalid_bridge_serial: 'A bridge serial is IB followed by 10 digits.'
         },
         devices: {
             title: 'Devices & Battery Health',
@@ -423,7 +431,15 @@ const DICTIONARIES = {
             seed_button: 'Tado-Import starten',
             confirm_reset: 'Zuhause-Konfiguration zurücksetzen und Messwerte beibehalten?',
             confirm_delete: 'GEFAHR: Zuhause und ALLE Messwerte vollständig löschen?',
-            admin_updated: 'Zuhause-Administrator erfolgreich aktualisiert'
+            admin_updated: 'Zuhause-Administrator erfolgreich aktualisiert',
+            add_home_title: 'Zuhause hinzufügen',
+            add_home_hint: 'Ein leeres Zuhause ohne die tado-Cloud anlegen und dann seine Internet Bridge per Seriennummer hinzufügen. Die Bridge koppelt ihre Geräte selbst.',
+            home_name: 'Name des Zuhauses',
+            time_zone: 'Zeitzone',
+            add_home: 'Zuhause hinzufügen',
+            add_bridge: 'Bridge hinzufügen',
+            add_user: 'Benutzer für dieses Zuhause hinzufügen',
+            invalid_bridge_serial: 'Eine Bridge-Seriennummer besteht aus IB und 10 Ziffern.'
         },
         devices: {
             title: 'Geräte & Batteriezustand',
@@ -751,7 +767,15 @@ const DICTIONARIES = {
             seed_button: 'Tado-import starten',
             confirm_reset: 'Woningconfiguratie herstellen met behoud van statistieken?',
             confirm_delete: 'GEVAAR: Woning en ALLE metingen definitief verwijderen?',
-            admin_updated: 'Woningbeheerder succesvol bijgewerkt'
+            admin_updated: 'Woningbeheerder succesvol bijgewerkt',
+            add_home_title: 'Woning toevoegen',
+            add_home_hint: 'Maak een lege woning aan zonder de tado-cloud en voeg daarna de Internet Bridge toe met zijn serienummer. De bridge koppelt zelf zijn apparaten.',
+            home_name: 'Naam van de woning',
+            time_zone: 'Tijdzone',
+            add_home: 'Woning toevoegen',
+            add_bridge: 'Bridge toevoegen',
+            add_user: 'Gebruiker voor deze woning toevoegen',
+            invalid_bridge_serial: 'Een bridge-serienummer is IB gevolgd door 10 cijfers.'
         },
         devices: {
             title: 'Apparaten & batterijstatus',
@@ -1079,7 +1103,15 @@ const DICTIONARIES = {
             seed_button: 'Lancer l\'importation Tado',
             confirm_reset: 'Réinitialiser la configuration de la maison en conservant les statistiques ?',
             confirm_delete: 'DANGER: Supprimer définitivement la maison et TOUTES les mesures ?',
-            admin_updated: 'Administrateur de la maison mis à jour avec succès'
+            admin_updated: 'Administrateur de la maison mis à jour avec succès',
+            add_home_title: 'Ajouter un logement',
+            add_home_hint: 'Créez un logement vide sans le cloud tado, puis ajoutez son Internet Bridge par numéro de série. Le bridge appaire lui-même ses appareils.',
+            home_name: 'Nom du logement',
+            time_zone: 'Fuseau horaire',
+            add_home: 'Ajouter le logement',
+            add_bridge: 'Ajouter le bridge',
+            add_user: 'Ajouter un utilisateur pour ce logement',
+            invalid_bridge_serial: 'Un numéro de série de bridge est IB suivi de 10 chiffres.'
         },
         devices: {
             title: 'Appareils & État de la batterie',
@@ -1407,7 +1439,15 @@ const DICTIONARIES = {
             seed_button: 'Iniciar importación de Tado',
             confirm_reset: '¿Restablecer configuración del hogar preservando estadísticas?',
             confirm_delete: 'PELIGRO: ¿Eliminar por completo el hogar y TODAS las mediciones?',
-            admin_updated: 'Administrador del hogar actualizado con éxito'
+            admin_updated: 'Administrador del hogar actualizado con éxito',
+            add_home_title: 'Añadir hogar',
+            add_home_hint: 'Cree un hogar vacío sin la nube de tado y luego añada su Internet Bridge por número de serie. El bridge empareja sus dispositivos por sí mismo.',
+            home_name: 'Nombre del hogar',
+            time_zone: 'Zona horaria',
+            add_home: 'Añadir hogar',
+            add_bridge: 'Añadir bridge',
+            add_user: 'Añadir un usuario para este hogar',
+            invalid_bridge_serial: 'Un número de serie de bridge es IB seguido de 10 dígitos.'
         },
         devices: {
             title: 'Dispositivos y estado de batería',
@@ -1735,7 +1775,15 @@ const DICTIONARIES = {
             seed_button: 'Avvia importazione Tado',
             confirm_reset: 'Reimpostare la configurazione dell\'abitazione conservando le statistiche?',
             confirm_delete: 'PERICOLO: Eliminare completamente l\'abitazione e TUTTE le misurazioni?',
-            admin_updated: 'Amministratore dell\'abitazione aggiornato con successo'
+            admin_updated: 'Amministratore dell\'abitazione aggiornato con successo',
+            add_home_title: 'Aggiungi casa',
+            add_home_hint: 'Crea una casa vuota senza il cloud tado, poi aggiungi il suo Internet Bridge tramite numero di serie. Il bridge associa da solo i suoi dispositivi.',
+            home_name: 'Nome della casa',
+            time_zone: 'Fuso orario',
+            add_home: 'Aggiungi casa',
+            add_bridge: 'Aggiungi bridge',
+            add_user: 'Aggiungi un utente per questa casa',
+            invalid_bridge_serial: 'Un numero di serie del bridge è IB seguito da 10 cifre.'
         },
         devices: {
             title: 'Dispositivi e stato della batteria',

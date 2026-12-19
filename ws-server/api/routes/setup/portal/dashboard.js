@@ -327,13 +327,18 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                                             <td><strong>${h.name}</strong></td>
                                             <td>${h.device_count} (${h.zone_count} <span data-i18n="homes.zones_count">Zones</span>)</td>
                                             <td>
-                                                ${h.ib_serial || '-'}
-                                                ${h.ib_serial ? `<button class="btn btn-sm btn-outline-success ms-1 py-0 px-1" title="Add to Whitelist" data-i18n-title="homes.add_whitelist_title" onclick="addToWhitelist('device', '${h.ib_serial}')">+</button>` : ''}
+                                                ${h.ib_serial || ''}
+                                                ${h.ib_serial ? `<button class="btn btn-sm btn-outline-success ms-1 py-0 px-1" title="Add to Whitelist" data-i18n-title="homes.add_whitelist_title" onclick="addToWhitelist('device', '${h.ib_serial}')">+</button>` : `
+                                                <div class="input-group input-group-sm" style="max-width: 15rem;">
+                                                    <input type="text" id="bridge_serial_${h.id}" class="form-control bg-dark text-white border-secondary" placeholder="IB0123456789" maxlength="12" autocomplete="off">
+                                                    <button class="btn btn-outline-success" onclick="addBridge(${h.id})" data-i18n="homes.add_bridge">Add bridge</button>
+                                                </div>`}
                                             </td>
                                             <td>
                                                 <select onchange="changeHomeAdmin(${h.id}, this.value)" class="form-select form-select-sm bg-dark text-white border-secondary">
                                                     ${options || '<option value="" data-i18n="homes.no_users">No Users</option>'}
                                                 </select>
+                                                ${options ? '' : `<button class="btn btn-link btn-sm p-0" onclick="openAddUser(${h.id})" data-i18n="homes.add_user">Add a user for this home</button>`}
                                             </td>
                                             <td>
                                                 <button class="btn btn-warning btn-sm" onclick="resetHome(${h.id})" data-i18n="common.reset">Reset</button>
@@ -370,6 +375,24 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                                         `;
         }).join('')}
                             </table>
+
+                            <div class="mt-4 border-top pt-4">
+                                <h4 data-i18n="homes.add_home_title">Add Home</h4>
+                                <p class="small text-secondary" data-i18n="homes.add_home_hint">Create an empty home without the tado cloud, then add its Internet Bridge by serial. The bridge pairs its devices itself.</p>
+                                <form onsubmit="submitAddHome(event)" class="row g-2 align-items-end">
+                                    <div class="col-md-4">
+                                        <label class="form-label small text-info mb-1" data-i18n="homes.home_name">Home Name</label>
+                                        <input type="text" id="new_home_name" class="form-control form-control-sm bg-dark text-white border-secondary" maxlength="255" required autocomplete="off">
+                                    </div>
+                                    <div class="col-md-3">
+                                        <label class="form-label small text-info mb-1" data-i18n="homes.time_zone">Time Zone</label>
+                                        <input type="text" id="new_home_tz" class="form-control form-control-sm bg-dark text-white border-secondary" placeholder="Europe/Brussels" autocomplete="off">
+                                    </div>
+                                    <div class="col-md-2">
+                                        <button type="submit" class="btn btn-success btn-sm w-100" data-i18n="homes.add_home">Add home</button>
+                                    </div>
+                                </form>
+                            </div>
 
                             <div class="mt-4 border-top pt-4">
                                 <h4 data-i18n="homes.seed_title">Seed from Tado</h4>
@@ -1072,6 +1095,27 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                     async function toggleHaDiscovery(id, val) { await apiCall('/setup/homes/'+id+'/ha-discovery', 'POST', { enabled: val }); location.reload(); }
                     async function resetHome(id) { if(confirm(window.t ? window.t('homes.confirm_reset', 'Reset home config while preserving stats?') : 'Reset home config while preserving stats?')) { await apiCall('/setup/homes/'+id+'/reset'); location.reload(); } }
                     async function deleteHome(id) { if(confirm(window.t ? window.t('homes.confirm_delete', 'DANGER: Fully delete home and ALL measurements?') : 'DANGER: Fully delete home and ALL measurements?')) { await apiCall('/setup/homes/'+id+'/delete'); location.reload(); } }
+                    async function submitAddHome(e) {
+                        e.preventDefault();
+                        const name = document.getElementById('new_home_name').value.trim();
+                        const timezone = document.getElementById('new_home_tz').value.trim() || undefined;
+                        const result = await apiCall('/setup/homes', 'POST', { name, timezone });
+                        if (result && result.success) location.reload();
+                    }
+                    async function addBridge(homeId) {
+                        const serial = document.getElementById('bridge_serial_' + homeId).value.trim().toUpperCase();
+                        if (!/^IB[0-9]{10}$/.test(serial)) {
+                            alert(window.t ? window.t('homes.invalid_bridge_serial', 'A bridge serial is IB followed by 10 digits.') : 'A bridge serial is IB followed by 10 digits.');
+                            return;
+                        }
+                        const result = await apiCall('/setup/homes/' + homeId + '/bridge', 'POST', { serial });
+                        if (result && result.success) location.reload();
+                    }
+                    function openAddUser(homeId) {
+                        document.getElementById('tab-users').click();
+                        const sel = document.getElementById('user_home_id');
+                        if (sel) sel.value = String(homeId);
+                    }
                     async function changeHomeAdmin(homeId, adminUserId) { 
                         const result = await apiCall('/setup/homes/' + homeId + '/admin', 'POST', { adminUserId }); 
                         if (result && result.success) {
