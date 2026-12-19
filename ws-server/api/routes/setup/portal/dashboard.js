@@ -386,7 +386,7 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                                     </div>
                                     <div class="col-md-3">
                                         <label class="form-label small text-info mb-1" data-i18n="homes.time_zone">Time Zone</label>
-                                        <input type="text" id="new_home_tz" class="form-control form-control-sm bg-dark text-white border-secondary" placeholder="Europe/Brussels" autocomplete="off">
+                                        <select id="new_home_tz" class="form-select form-select-sm bg-dark text-white border-secondary">${Intl.supportedValuesOf('timeZone').map(z => `<option value="${z}"${z === 'Europe/Brussels' ? ' selected' : ''}>${z}</option>`).join('')}</select>
                                     </div>
                                     <div class="col-md-2">
                                         <button type="submit" class="btn btn-success btn-sm w-100" data-i18n="homes.add_home">Add home</button>
@@ -1095,10 +1095,16 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                     async function toggleHaDiscovery(id, val) { await apiCall('/setup/homes/'+id+'/ha-discovery', 'POST', { enabled: val }); location.reload(); }
                     async function resetHome(id) { if(confirm(window.t ? window.t('homes.confirm_reset', 'Reset home config while preserving stats?') : 'Reset home config while preserving stats?')) { await apiCall('/setup/homes/'+id+'/reset'); location.reload(); } }
                     async function deleteHome(id) { if(confirm(window.t ? window.t('homes.confirm_delete', 'DANGER: Fully delete home and ALL measurements?') : 'DANGER: Fully delete home and ALL measurements?')) { await apiCall('/setup/homes/'+id+'/delete'); location.reload(); } }
+                    // Preselect the browser's own time zone in the Add Home form, if listed.
+                    (function () {
+                        const sel = document.getElementById('new_home_tz');
+                        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                        if (sel && tz && [...sel.options].some(o => o.value === tz)) sel.value = tz;
+                    })();
                     async function submitAddHome(e) {
                         e.preventDefault();
                         const name = document.getElementById('new_home_name').value.trim();
-                        const timezone = document.getElementById('new_home_tz').value.trim() || undefined;
+                        const timezone = document.getElementById('new_home_tz').value || undefined;
                         const result = await apiCall('/setup/homes', 'POST', { name, timezone });
                         if (result && result.success) location.reload();
                     }
