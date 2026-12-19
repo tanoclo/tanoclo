@@ -16,6 +16,23 @@ const router = express.Router();
 const _log = getLogger('setup-api');
 
 // --- Routes ---
+// Time zones for the Add Home form, labelled and sorted by their current
+// UTC offset, e.g. "(GMT+01:00) Europe/Brussels" (the offset of today, so
+// with daylight saving time when it applies).
+function timeZoneOptions() {
+    const now = new Date();
+    const zones = Intl.supportedValuesOf('timeZone');
+    if (!zones.includes('UTC')) zones.push('UTC');
+    return zones.map(zone => {
+        const name = new Intl.DateTimeFormat('en-US', { timeZone: zone, timeZoneName: 'longOffset' })
+            .formatToParts(now).find(p => p.type === 'timeZoneName').value;
+        const offset = name === 'GMT' ? 'GMT+00:00' : name;
+        const m = /([+-])(\d{2}):(\d{2})/.exec(offset);
+        const minutes = m ? (m[1] === '-' ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) : 0;
+        return { zone, offset, minutes };
+    }).sort((a, b) => a.minutes - b.minutes || a.zone.localeCompare(b.zone));
+}
+
 router.get('/dashboard', adminAuth, async (req, res) => {
     try {
         const currentLocale = req.cookies?.tado_locale || 'en';
@@ -386,7 +403,7 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                                     </div>
                                     <div class="col-md-3">
                                         <label class="form-label small text-info mb-1" data-i18n="homes.time_zone">Time Zone</label>
-                                        <select id="new_home_tz" class="form-select form-select-sm bg-dark text-white border-secondary">${Intl.supportedValuesOf('timeZone').map(z => `<option value="${z}"${z === 'Europe/Brussels' ? ' selected' : ''}>${z}</option>`).join('')}</select>
+                                        <select id="new_home_tz" class="form-select form-select-sm bg-dark text-white border-secondary">${timeZoneOptions().map(({ zone, offset }) => `<option value="${zone}"${zone === 'Europe/Brussels' ? ' selected' : ''}>(${offset}) ${zone}</option>`).join('')}</select>
                                     </div>
                                     <div class="col-md-2">
                                         <button type="submit" class="btn btn-success btn-sm w-100" data-i18n="homes.add_home">Add home</button>
