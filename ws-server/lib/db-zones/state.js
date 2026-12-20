@@ -647,6 +647,15 @@ async function purgeZone(homeId, zoneId) {
 
         await conn.commit();
         _log('info', `Purged zone ${zoneId} of home ${homeId} successfully`);
+
+        // Drop the zone from Home Assistant and refresh the remaining zones.
+        try {
+            const mqttHaDiscovery = require('../mqtt-ha-discovery');
+            mqttHaDiscovery.unpublishZone(homeId, zoneId);
+            mqttHaDiscovery.requestDiscoveryRefresh();
+        } catch (e) {
+            _log('warn', `HA discovery cleanup for zone ${zoneId} failed: ${e.message}`);
+        }
     } catch (err) {
         if (conn) await conn.rollback();
         _log('error', `Failed to purge zone ${zoneId}: ${err.message}`);

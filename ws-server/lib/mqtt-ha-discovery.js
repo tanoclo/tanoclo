@@ -183,6 +183,43 @@ function unpublishDevice(serial, homeId) {
     if (log) log('info', `[mqtt-ha] Unpublished Home Assistant discovery entities and state for device ${serial} (homeId: ${homeId || 'none'})`);
 }
 
+/**
+ * Clear the retained HA discovery configs of a deleted zone, so Home Assistant
+ * drops its entities and its device. Runs the zone builder for every zone type
+ * with a publisher that only clears, so the list cannot drift from the builder.
+ */
+function unpublishZone(homeId, zoneId) {
+    if (!mqttClient || !config || !config.mqtt) return;
+    const haPath = config.mqtt.haPath || 'homeassistant';
+    const cleared = new Set();
+    const clear = (component, entityId) => {
+        const topic = `${haPath}/${component}/${entityId}/config`;
+        if (cleared.has(topic)) return;
+        cleared.add(topic);
+        mqttClient.publish(topic, '', { retain: true, qos: 1 });
+    };
+    for (const type of ['HEATING', 'HOT_WATER']) {
+        zoneBuilders.buildZoneDiscovery(clear, [{ id: zoneId, home_id: homeId, type, name: '' }], config);
+    }
+    if (log) log('info', `[mqtt-ha] Unpublished Home Assistant discovery entities for zone ${zoneId} of home ${homeId}`);
+}
+
+/**
+ * Re-run discovery after zones are created, renamed or deleted. Debounced, so a
+ * request that creates one zone and purges another publishes once.
+ */
+let refreshTimer = null;
+function requestDiscoveryRefresh(delayMs = 1000) {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        publishAllDiscovery().catch(err => {
+            if (log) log('warn', `[mqtt-ha] Discovery refresh failed: ${err.message}`);
+        });
+    }, delayMs);
+    if (refreshTimer.unref) refreshTimer.unref();
+}
+
 function unpublishMobileDevice(deviceId) {
     if (!mqttClient || !config || !config.mqtt) return;
     const haPath = config.mqtt.haPath || 'homeassistant';
@@ -195,5 +232,7 @@ module.exports = {
     init,
     publishAllDiscovery,
     unpublishDevice,
-    unpublishMobileDevice
+    unpublishZone,
+    unpublishMobileDevice,
+    requestDiscoveryRefresh
 };

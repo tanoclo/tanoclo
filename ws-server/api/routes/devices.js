@@ -998,6 +998,7 @@ async function setDeviceRole(req, res) {
                         ) VALUES (?, ?, 'Hot Water', 'HOT_WATER', ?, 1, 900, 1, 0, 30.0, 65.0, 1.0, 'MANUAL', null, ?, ?)`,
                         [dhwZoneId, homeId, now, circuitNumber, nextOrder]
                     );
+                    require('../../lib/mqtt-ha-discovery').requestDiscoveryRefresh();
                     await pool.execute('UPDATE homes SET zones_count = (SELECT COUNT(*) FROM zones WHERE home_id = ?) WHERE id = ?', [homeId, homeId]);
 
                     try {

@@ -308,6 +308,8 @@ router.post('/:homeId/zones', async (req, res) => {
             }
         }
 
+        require('../../../lib/mqtt-ha-discovery').requestDiscoveryRefresh();
+
         res.status(201).json({
             id: parseInt(newZoneId, 10),
             name,
@@ -541,6 +543,7 @@ router.put('/:homeId/zones/:zoneId/details', async (req, res) => {
 
         if (name && typeof name === 'string' && name.trim()) {
             await pool.execute('UPDATE zones SET name = ? WHERE id = ? AND home_id = ?', [name.trim(), zoneId, homeId]);
+            require('../../../lib/mqtt-ha-discovery').requestDiscoveryRefresh();
         }
 
         if (req.body.insulationFactor !== undefined) {
