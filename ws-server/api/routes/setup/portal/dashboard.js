@@ -1105,7 +1105,7 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                         msg.className = 'small mt-1';
                         if (!file) { msg.textContent = tr('homes.fw_no_file', 'Choose a .bin file first.'); msg.className += ' text-danger'; return; }
                         try { await checkFwFile(file); } catch (e) { msg.textContent = e.message; msg.className += ' text-danger'; return; }
-                        if (!confirm(tr('homes.fw_confirm', 'Install this firmware on the bridge? It restarts, and the home is offline for a few minutes.') + '\n' + serial + ': ' + file.name)) return;
+                        if (!confirm(tr('homes.fw_confirm', 'Install this firmware on the bridge? It restarts, and the home is offline for a few minutes.') + '\\n' + serial + ': ' + file.name)) return;
                         btn.disabled = true; input.disabled = true;
                         prog.classList.remove('d-none'); bar.style.width = '0%';
                         try {
