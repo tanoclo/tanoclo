@@ -58,17 +58,48 @@ function validTimezone(tz) {
 }
 
 /**
+ * The home's coordinates as numbers, or a SetupError. The weather (outdoor
+ * temperature, solar intensity, air quality) and geofencing read
+ * homes.latitude/longitude, and the column cannot be empty, so a home needs
+ * real coordinates: 0/0 (a point in the Gulf of Guinea) is refused, as are
+ * values out of range.
+ */
+function validLocation(latitude, longitude) {
+    const toNum = v => (typeof v === 'number' ? v : (typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN));
+    const lat = toNum(latitude);
+    const lon = toNum(longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180) {
+        throw new SetupError(400, 'invalid_location', 'A latitude from -90 to 90 and a longitude from -180 to 180 are required');
+    }
+    if (lat === 0 && lon === 0) throw new SetupError(400, 'invalid_location', 'Latitude 0, longitude 0 is not a home location');
+    /* homes.latitude is decimal(10,7): keep 7 decimals. */
+    return { latitude: Math.round(lat * 1e7) / 1e7, longitude: Math.round(lon * 1e7) / 1e7 };
+}
+
+/** Sets the coordinates of an existing home. Returns { id, latitude, longitude }. */
+async function setHomeLocation(pool, homeId, { latitude, longitude } = {}) {
+    const id = Number(homeId);
+    if (!Number.isInteger(id)) throw new SetupError(400, 'invalid_home', 'Unknown home');
+    const loc = validLocation(latitude, longitude);
+    const [r] = await pool.execute('UPDATE homes SET latitude = ?, longitude = ? WHERE id = ?', [loc.latitude, loc.longitude, id]);
+    if (!r || r.affectedRows === 0) throw new SetupError(404, 'invalid_home', 'Unknown home');
+    return { id, ...loc };
+}
+
+/**
  * Creates an empty home: no zones, no devices, no users. The columns are
- * the ones the import sets, with the values a new home would have.
+ * the ones the import sets, with the values a new home would have, and the
+ * coordinates given (required, see validLocation()).
  * Returns { id, name }.
  */
-async function createHome(pool, { name, timezone, language } = {}) {
+async function createHome(pool, { name, timezone, language, latitude, longitude } = {}) {
     const n = typeof name === 'string' ? name.trim() : '';
     if (!n || n.length > NAME_MAX) throw new SetupError(400, 'invalid_name', `A name of 1 to ${NAME_MAX} characters is required`);
     const tz = timezone ? String(timezone).trim() : DEFAULT_TIMEZONE;
     if (!validTimezone(tz)) throw new SetupError(400, 'invalid_timezone', 'Unknown time zone');
     const lang = language ? String(language).trim().toLowerCase() : 'en';
     if (!LANGUAGES.includes(lang)) throw new SetupError(400, 'invalid_language', `Language must be one of ${LANGUAGES.join(', ')}`);
+    const loc = validLocation(latitude, longitude);
 
     for (let attempt = 0; attempt < MAX_ID_ATTEMPTS; attempt++) {
         const [rows] = await pool.execute(
@@ -87,7 +118,7 @@ async function createHome(pool, { name, timezone, language } = {}) {
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `, [
                 id, n, new Date().toISOString().slice(0, 19).replace('T', ' '), 'CELSIUS', 1, 1,
-                400, 'MANUAL', 0, 0, 0,
+                400, 'MANUAL', 0, loc.latitude, loc.longitude,
                 'HOME', 0, 'PRE_LINE_X', 0, lang, tz
             ]);
             return { id, name: n };
@@ -155,6 +186,8 @@ async function addBridge(pool, homeId, serial) {
 
 module.exports = {
     createHome,
+    setHomeLocation,
+    validLocation,
     addBridge,
     validBridgeSerial,
     SetupError,

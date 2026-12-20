@@ -281,7 +281,8 @@ To import your existing Tado home structure:
 
 ### 5.1a Setting Up Without the Tado Cloud
 To start from an empty home instead of an import (for example with a bridge that runs a self-hosted firmware):
-1.  In the Setup Portal, open **Homes**, enter a name (and optionally a time zone, default `Europe/Brussels`) under **Add Home**, and click **Add home**. Homes made here get ids from 2000000000 upwards, far above tado's own sequential home ids, so a later import does not collide with them.
+1.  In the Setup Portal, open **Homes**, enter a name (and optionally a time zone, default `Europe/Brussels`) under **Add Home**, and the home's location, and click **Add home**. Homes made here get ids from 2000000000 upwards, far above tado's own sequential home ids, so a later import does not collide with them.
+    The location feeds the weather (outdoor temperature, solar intensity, air quality) and geofencing, so it is required. Type the address and click **Search** (the server asks OpenStreetMap's Nominatim, sending only the typed address; pick the right match when there are several), or click **Use my location** to take the browser's position (needs a browser that allows it on this page), or type the latitude and longitude. A home's location can be changed later with **Change** under **Location** in its row; a home at latitude 0, longitude 0 is shown as not set.
 2.  In the new home's row, enter the bridge serial (`IB` and 10 digits, on the label under the bridge) in the **IB Serial** column and click **Add bridge**. The bridge can then authenticate. If the WebSocket whitelist is in use, the bridge and its home are added to it; an empty whitelist stays empty, so every bridge stays allowed.
 3.  Optionally, click **Add a user for this home** (or open **Users**) to create the home's first app user.
 

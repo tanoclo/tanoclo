@@ -15,6 +15,47 @@ const { renderLanguageSelector } = require('./i18n');
 const router = express.Router();
 const _log = getLogger('setup-api');
 
+// Location fields for a home: an address search (OpenStreetMap, through
+// GET /setup/geocode), the browser's own location, and the coordinates
+// themselves, which the two buttons fill in and the admin can also type.
+// `p` prefixes the element ids, so the Add Home form and each home row get
+// their own set.
+function locationFields(p, lat, lon) {
+    const v = x => (x === null || x === undefined || x === '' ? '' : String(Number(x)));
+    const cls = 'form-control form-control-sm bg-dark text-white border-secondary';
+    return `
+        <div class="row g-2 align-items-end">
+            <div class="col-md-6">
+                <label class="form-label small text-info mb-1" data-i18n="homes.address">Address</label>
+                <div class="input-group input-group-sm">
+                    <input type="text" id="${p}_addr" class="${cls}" maxlength="300" autocomplete="off" data-i18n-placeholder="homes.address_placeholder" placeholder="Street, number, town, country" onkeydown="if (event.key === 'Enter') { event.preventDefault(); geoSearch('${p}'); }">
+                    <button type="button" class="btn btn-outline-info" onclick="geoSearch('${p}')" data-i18n="homes.search_address">Search</button>
+                </div>
+            </div>
+            <div class="col-md-2">
+                <button type="button" class="btn btn-outline-info btn-sm w-100" onclick="geoBrowser('${p}')" data-i18n="homes.use_my_location">Use my location</button>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small text-info mb-1" data-i18n="homes.latitude">Latitude</label>
+                <input type="number" id="${p}_lat" class="${cls}" step="any" min="-90" max="90" required value="${v(lat)}">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label small text-info mb-1" data-i18n="homes.longitude">Longitude</label>
+                <input type="number" id="${p}_lon" class="${cls}" step="any" min="-180" max="180" required value="${v(lon)}">
+            </div>
+            <div class="col-12">
+                <select id="${p}_results" class="form-select form-select-sm bg-dark text-white border-secondary d-none" onchange="geoPick('${p}', this)"></select>
+                <div id="${p}_status" class="small text-secondary"></div>
+            </div>
+        </div>`;
+}
+
+/* A home without coordinates, or at 0/0 (created before they were required). */
+function hasLocation(h) {
+    const lat = Number(h.latitude), lon = Number(h.longitude);
+    return Number.isFinite(lat) && Number.isFinite(lon) && !(lat === 0 && lon === 0);
+}
+
 // --- Routes ---
 // Time zones for the Add Home form, labelled and sorted by their current
 // UTC offset, e.g. "(GMT+01:00) Europe/Brussels" (the offset of today, so
@@ -386,6 +427,17 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                                                         <label class="form-check-label" for="ha_${h.id}" data-i18n="homes.ha_discovery">HA Discovery</label>
                                                     </div>
                                                 </div>
+                                                <div class="mt-2 small">
+                                                    <span class="text-info" data-i18n="homes.location">Location</span>:
+                                                    ${hasLocation(h)
+                                                        ? `<span>${Number(h.latitude)}, ${Number(h.longitude)}</span>`
+                                                        : `<span class="text-danger" data-i18n="homes.location_missing">not set: weather and geofencing will be wrong</span>`}
+                                                    <button type="button" class="btn btn-link btn-sm p-0 ms-2" onclick="document.getElementById('loc_${h.id}').classList.toggle('d-none')" data-i18n="homes.change_location">Change</button>
+                                                </div>
+                                                <div id="loc_${h.id}" class="d-none mt-2">
+                                                    ${locationFields('home_' + h.id, hasLocation(h) ? h.latitude : '', hasLocation(h) ? h.longitude : '')}
+                                                    <button type="button" class="btn btn-success btn-sm mt-2" onclick="saveHomeLocation(${h.id})" data-i18n="homes.save_location">Save location</button>
+                                                </div>
                                             </td>
                                         </tr>
                                     </tbody>
@@ -404,6 +456,9 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                                     <div class="col-md-3">
                                         <label class="form-label small text-info mb-1" data-i18n="homes.time_zone">Time Zone</label>
                                         <select id="new_home_tz" class="form-select form-select-sm bg-dark text-white border-secondary">${timeZoneOptions().map(({ zone, offset }) => `<option value="${zone}"${zone === 'Europe/Brussels' ? ' selected' : ''}>(${offset}) ${zone}</option>`).join('')}</select>
+                                    </div>
+                                    <div class="col-12">
+                                        ${locationFields('new_home')}
                                     </div>
                                     <div class="col-md-2">
                                         <button type="submit" class="btn btn-success btn-sm w-100" data-i18n="homes.add_home">Add home</button>
@@ -1122,7 +1177,79 @@ router.get('/dashboard', adminAuth, async (req, res) => {
                         e.preventDefault();
                         const name = document.getElementById('new_home_name').value.trim();
                         const timezone = document.getElementById('new_home_tz').value || undefined;
-                        const result = await apiCall('/setup/homes', 'POST', { name, timezone });
+                        const latitude = document.getElementById('new_home_lat').value;
+                        const longitude = document.getElementById('new_home_lon').value;
+                        const result = await apiCall('/setup/homes', 'POST', { name, timezone, latitude, longitude });
+                        if (result && result.success) location.reload();
+                    }
+                    // Home location: address search, browser location, save
+                    function geoT(key, fallback) { return window.t ? window.t(key, fallback) : fallback; }
+                    function geoStatus(p, text, isError) {
+                        const el = document.getElementById(p + '_status');
+                        el.textContent = text || '';
+                        el.className = 'small ' + (isError ? 'text-danger' : 'text-secondary');
+                    }
+                    function geoSet(p, lat, lon) {
+                        document.getElementById(p + '_lat').value = Number(lat).toFixed(7).replace(/0+$/, '').replace(/[.]$/, '');
+                        document.getElementById(p + '_lon').value = Number(lon).toFixed(7).replace(/0+$/, '').replace(/[.]$/, '');
+                    }
+                    async function geoSearch(p) {
+                        const q = document.getElementById(p + '_addr').value.trim();
+                        const sel = document.getElementById(p + '_results');
+                        sel.classList.add('d-none');
+                        sel.innerHTML = '';
+                        if (!q) return;
+                        geoStatus(p, geoT('homes.searching', 'Searching...'));
+                        let data;
+                        try {
+                            const res = await fetch('/setup/geocode?q=' + encodeURIComponent(q));
+                            data = await res.json().catch(() => null);
+                            if (!res.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+                        } catch (e) {
+                            geoStatus(p, geoT('homes.search_failed', 'Address search failed: ') + e.message, true);
+                            return;
+                        }
+                        const results = (data && data.results) || [];
+                        if (!results.length) {
+                            geoStatus(p, geoT('homes.no_address_found', 'No address found. Try town and country only, or enter the coordinates.'), true);
+                            return;
+                        }
+                        results.forEach(r => {
+                            const o = document.createElement('option');
+                            o.value = r.latitude + ',' + r.longitude;
+                            o.textContent = r.label;
+                            sel.appendChild(o);
+                        });
+                        if (results.length > 1) sel.classList.remove('d-none');
+                        geoSet(p, results[0].latitude, results[0].longitude);
+                        geoStatus(p, results.length > 1
+                            ? geoT('homes.pick_address', 'Several matches: pick the right one in the list.')
+                            : results[0].label);
+                    }
+                    function geoPick(p, sel) {
+                        const parts = sel.value.split(',');
+                        geoSet(p, parts[0], parts[1]);
+                        geoStatus(p, sel.options[sel.selectedIndex].textContent);
+                    }
+                    function geoBrowser(p) {
+                        if (!window.isSecureContext || !navigator.geolocation) {
+                            geoStatus(p, geoT('homes.location_unavailable', 'This browser cannot give its location here. Search the address instead.'), true);
+                            return;
+                        }
+                        geoStatus(p, geoT('homes.locating', 'Asking the browser for its location...'));
+                        navigator.geolocation.getCurrentPosition(
+                            pos => {
+                                geoSet(p, pos.coords.latitude, pos.coords.longitude);
+                                geoStatus(p, geoT('homes.located', 'Location from this browser, accurate to about ') + Math.round(pos.coords.accuracy) + ' m');
+                            },
+                            err => geoStatus(p, geoT('homes.locate_failed', 'The browser gave no location: ') + err.message, true),
+                            { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+                        );
+                    }
+                    async function saveHomeLocation(homeId) {
+                        const latitude = document.getElementById('home_' + homeId + '_lat').value;
+                        const longitude = document.getElementById('home_' + homeId + '_lon').value;
+                        const result = await apiCall('/setup/homes/' + homeId + '/location', 'POST', { latitude, longitude });
                         if (result && result.success) location.reload();
                     }
                     async function addBridge(homeId) {

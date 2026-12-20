@@ -7,8 +7,10 @@ import { describe, it, expect, afterAll } from 'vitest';
 require('./test_config');
 const db = require('../lib/db');
 const {
-    createHome, addBridge, validBridgeSerial, SetupError, LOCAL_HOME_ID_MIN
+    createHome, setHomeLocation, validLocation, addBridge, validBridgeSerial, SetupError, LOCAL_HOME_ID_MIN
 } = require('../lib/home-setup');
+
+const LOC = { latitude: 51.274, longitude: 3.231 };
 
 describe('validBridgeSerial', () => {
     it('accepts IB and 10 digits, in any case and with spaces around', () => {
@@ -67,7 +69,7 @@ afterAll(async () => {
 describe('createHome', () => {
     it('creates an empty home with an id from the local range', async () => {
         const p = await pool();
-        const home = await createHome(p, { name: '  Test Home Setup  ' });
+        const home = await createHome(p, { name: '  Test Home Setup  ', ...LOC });
         made.push(home.id);
         expect(home.name).toBe('Test Home Setup');
         expect(home.id).toBeGreaterThanOrEqual(LOCAL_HOME_ID_MIN);
@@ -78,17 +80,53 @@ describe('createHome', () => {
         expect(rows[0].temperature_unit).toBe('CELSIUS');
         expect(rows[0].presence).toBe('HOME');
         expect(rows[0].is_proxied).toBe(0);
+        expect(Number(rows[0].latitude)).toBe(51.274);
+        expect(Number(rows[0].longitude)).toBe(3.231);
 
-        const second = await createHome(p, { name: 'Second', timezone: 'Europe/Amsterdam', language: 'nl' });
+        const second = await createHome(p, { name: 'Second', timezone: 'Europe/Amsterdam', language: 'nl', latitude: '52.37', longitude: '4.89' });
         made.push(second.id);
         expect(second.id).toBe(home.id + 1);
     });
 
     it('refuses an empty name, an unknown time zone and an unknown language', async () => {
         const p = await pool();
-        await expect(createHome(p, { name: '   ' })).rejects.toMatchObject({ status: 400, code: 'invalid_name' });
-        await expect(createHome(p, { name: 'x', timezone: 'Mars/Olympus' })).rejects.toMatchObject({ code: 'invalid_timezone' });
-        await expect(createHome(p, { name: 'x', language: 'xx' })).rejects.toBeInstanceOf(SetupError);
+        await expect(createHome(p, { name: '   ', ...LOC })).rejects.toMatchObject({ status: 400, code: 'invalid_name' });
+        await expect(createHome(p, { name: 'x', timezone: 'Mars/Olympus', ...LOC })).rejects.toMatchObject({ code: 'invalid_timezone' });
+        await expect(createHome(p, { name: 'x', language: 'xx', ...LOC })).rejects.toBeInstanceOf(SetupError);
+    });
+
+    it('refuses a home without coordinates, at 0/0 or out of range', async () => {
+        const p = await pool();
+        await expect(createHome(p, { name: 'x' })).rejects.toMatchObject({ status: 400, code: 'invalid_location' });
+        await expect(createHome(p, { name: 'x', latitude: 0, longitude: 0 })).rejects.toMatchObject({ code: 'invalid_location' });
+        await expect(createHome(p, { name: 'x', latitude: '0', longitude: '0.0' })).rejects.toMatchObject({ code: 'invalid_location' });
+        await expect(createHome(p, { name: 'x', latitude: 91, longitude: 3 })).rejects.toMatchObject({ code: 'invalid_location' });
+        await expect(createHome(p, { name: 'x', latitude: 51, longitude: -181 })).rejects.toMatchObject({ code: 'invalid_location' });
+        await expect(createHome(p, { name: 'x', latitude: '', longitude: '3' })).rejects.toMatchObject({ code: 'invalid_location' });
+        await expect(createHome(p, { name: 'x', latitude: 'abc', longitude: 3 })).rejects.toMatchObject({ code: 'invalid_location' });
+    });
+});
+
+describe('validLocation', () => {
+    it('accepts numbers and numeric strings, rounded to the column\'s 7 decimals', () => {
+        expect(validLocation('51.2740', ' 3.231 ')).toEqual({ latitude: 51.274, longitude: 3.231 });
+        expect(validLocation(-33.123456789, 151.2)).toEqual({ latitude: -33.1234568, longitude: 151.2 });
+        expect(validLocation(0, 3.2)).toEqual({ latitude: 0, longitude: 3.2 });
+    });
+});
+
+describe('setHomeLocation', () => {
+    it('sets the coordinates of a home, and refuses 0/0 and an unknown home', async () => {
+        const p = await pool();
+        const homeId = made[0];
+        const r = await setHomeLocation(p, homeId, { latitude: '50.85', longitude: '4.35' });
+        expect(r).toEqual({ id: homeId, latitude: 50.85, longitude: 4.35 });
+        const [rows] = await p.execute('SELECT latitude, longitude FROM homes WHERE id = ?', [homeId]);
+        expect(Number(rows[0].latitude)).toBe(50.85);
+        expect(Number(rows[0].longitude)).toBe(4.35);
+        await expect(setHomeLocation(p, homeId, { latitude: 0, longitude: 0 })).rejects.toMatchObject({ code: 'invalid_location' });
+        await expect(setHomeLocation(p, 'abc', LOC)).rejects.toMatchObject({ status: 400, code: 'invalid_home' });
+        await expect(setHomeLocation(p, 1999999999, LOC)).rejects.toMatchObject({ status: 404, code: 'invalid_home' });
     });
 });
 
