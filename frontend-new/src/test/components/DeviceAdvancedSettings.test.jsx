@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { renderToString } from 'react-dom/server';
 import DeviceAdvancedSettings, {
-  DIAG_FIDS, NVM_SLOTS, formatFriendlyValue, validateDebugValue
+  DIAG_FIDS, NVM_SLOTS, formatFriendlyValue, validateDebugValue, isReplacementBridgeFirmware
 } from '../../components/settings/DeviceAdvancedSettings';
 
 vi.mock('../../context/ToastContext', () => ({
@@ -225,5 +225,29 @@ describe('DeviceAdvancedSettings Component', () => {
     };
     const html = renderToString(<DeviceAdvancedSettings {...ibProps} />);
     expect(html).toContain('Notice (IB01)');
+  });
+  it('hides the stock debug cards for a bridge on the replacement firmware', () => {
+    const ibProps = {
+      ...defaultProps,
+      deviceId: 'IB9999999999',
+      isValve: false,
+      device: {
+        serialNo: 'IB9999999999',
+        deviceType: 'IB01',
+        currentFwVersion: '256.3'
+      }
+    };
+    const html = renderToString(<DeviceAdvancedSettings {...ibProps} />);
+    expect(html).toContain('Debug tools not available on this firmware');
+    expect(html).not.toContain('Notice (IB01)');
+    expect(html).not.toContain('CoAP Memory Dumper');
+  });
+
+  it('detects the replacement bridge firmware by its version major', () => {
+    expect(isReplacementBridgeFirmware('256.0')).toBe(true);
+    expect(isReplacementBridgeFirmware('257.12')).toBe(true);
+    expect(isReplacementBridgeFirmware('92.1')).toBe(false);
+    expect(isReplacementBridgeFirmware('60.4')).toBe(false);
+    expect(isReplacementBridgeFirmware(undefined)).toBe(false);
   });
 });

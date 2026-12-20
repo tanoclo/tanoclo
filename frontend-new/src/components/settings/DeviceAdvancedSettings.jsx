@@ -22,6 +22,16 @@ import {
   exerciseDevice, updateValveExercise
 } from '../../api/devices';
 
+/**
+ * True for the replacement bridge firmware (github.com/aavdiere/tado-bridge-firmware).
+ * It reports fw/state versions with major 256 and up (stock IB01 uses 60 and 92),
+ * and has none of the stock debug endpoints (/d/dbg/m, /d/dbg/st, /d/dbg2/tlvs).
+ */
+export function isReplacementBridgeFirmware(version) {
+  const major = parseInt(String(version ?? '').split('.')[0], 10);
+  return Number.isFinite(major) && major >= 256;
+}
+
 export const DIAG_FIDS = [
   {
     fid: '0x03ED',
@@ -667,6 +677,7 @@ export default function DeviceAdvancedSettings({
   const targetSerial = device?.serialNo || deviceId;
   const isStat = device?.deviceType?.startsWith('SU') || device?.deviceType?.startsWith('WR') || device?.deviceType?.startsWith('RU');
   const isIB = device?.deviceType?.startsWith('IB') || device?.deviceType?.startsWith('GW');
+  const isOwnBridgeFw = isIB && isReplacementBridgeFirmware(device?.currentFwVersion);
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [isExercising, setIsExercising] = useState(false);
   const [autoExerciseEnabled, setAutoExerciseEnabled] = useState(device?.autoValveExerciseEnabled ?? true);
@@ -1597,6 +1608,20 @@ export default function DeviceAdvancedSettings({
         </Card>
       )}
 
+      {/* Replacement bridge firmware (tado-bridge-firmware): no debug endpoints */}
+      {isOwnBridgeFw && (
+        <Card style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+          <h3 style={{ fontSize: '0.95rem', fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <HelpCircle size={16} style={{ color: '#38bdf8' }} />
+            {t('settings.device_advanced.own_bridge_fw_title', 'Debug tools not available on this firmware')}
+          </h3>
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: 0, lineHeight: 1.5 }}>
+            {t('settings.device_advanced.own_bridge_fw_desc', 'This bridge runs the replacement firmware (tado-bridge-firmware, version {{version}}). By design it has no memory dumper (/d/dbg/m), diagnostic state (/d/dbg/st) or NVM storage (/d/dbg2/tlvs) endpoints, because they would expose memory and the network key. Identify, reboot, RF key and pairing on the device page work as usual.', { version: device?.currentFwVersion })}
+          </p>
+        </Card>
+      )}
+
+      {!isOwnBridgeFw && (<>
       {/* CoAP Memory Dumper (/d/dbg/m) */}
       <Card style={{ padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.5rem' }}>
@@ -2812,6 +2837,7 @@ export default function DeviceAdvancedSettings({
           </div>
         </div>
       </Card>
+      </>)}
     </div>
   );
 }
