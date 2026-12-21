@@ -10,6 +10,7 @@ const express = require('express');
 const crypto = require('crypto');
 const cors = require('cors');
 const helmet = require('helmet');
+const { securityHeaders } = require('./security-headers');
 const cookieParser = require('cookie-parser');
 const path = require('path');
 const fs = require('fs');
@@ -61,22 +62,23 @@ app.use((req, res, next) => {
     next();
 });
 
-app.use(helmet({
-    contentSecurityPolicy: {
-        directives: {
-            ...helmet.contentSecurityPolicy.getDefaultDirectives(),
-            "connect-src": ["'self'", `*.${config.domain}`, "fonts.googleapis.com", "*.googleapis.com", "*.google.com", "*.gstatic.com", "https://cdn.jsdelivr.net", "tado:", "*.basemaps.cartocdn.com", "*.tile.openstreetmap.org"],
-            "script-src": ["'self'", "'unsafe-inline'", `*.${config.domain}`, "maps.googleapis.com", "https://cdn.jsdelivr.net"],
-            "script-src-elem": ["'self'", "'unsafe-inline'", `*.${config.domain}`, "maps.googleapis.com", "https://cdn.jsdelivr.net"],
-            "script-src-attr": ["'self'", "'unsafe-inline'", "'unsafe-hashes'"],
-            "style-src": ["'self'", "'unsafe-inline'", `*.${config.domain}`, "fonts.googleapis.com", "https://cdn.jsdelivr.net"],
-            "style-src-elem": ["'self'", "'unsafe-inline'", `*.${config.domain}`, "fonts.googleapis.com", "https://cdn.jsdelivr.net"],
-            "img-src": ["'self'", "data:", `*.${config.domain}`, "maps.googleapis.com", "*.gstatic.com", "*.google.com", "*.googleapis.com", "*.basemaps.cartocdn.com", "*.tile.openstreetmap.org"],
-            "form-action": ["'self'", `*.${config.domain}`, "tado:"],
-            "font-src": ["'self'", "fonts.gstatic.com", "https://cdn.jsdelivr.net", "data:"]
-        },
-    },
-}));
+// Security headers. HSTS and upgrade-insecure-requests only make sense over HTTPS
+// (behind the reverse proxy). The add-on also serves the web app over plain HTTP on the
+// LAN (port 3111); sending them there makes browsers rewrite every asset to https://
+// on that port, which fails with ERR_SSL_PROTOCOL_ERROR.
+const cspDirectives = {
+    ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+    "connect-src": ["'self'", `*.${config.domain}`, "fonts.googleapis.com", "*.googleapis.com", "*.google.com", "*.gstatic.com", "https://cdn.jsdelivr.net", "tado:", "*.basemaps.cartocdn.com", "*.tile.openstreetmap.org"],
+    "script-src": ["'self'", "'unsafe-inline'", `*.${config.domain}`, "maps.googleapis.com", "https://cdn.jsdelivr.net"],
+    "script-src-elem": ["'self'", "'unsafe-inline'", `*.${config.domain}`, "maps.googleapis.com", "https://cdn.jsdelivr.net"],
+    "script-src-attr": ["'self'", "'unsafe-inline'", "'unsafe-hashes'"],
+    "style-src": ["'self'", "'unsafe-inline'", `*.${config.domain}`, "fonts.googleapis.com", "https://cdn.jsdelivr.net"],
+    "style-src-elem": ["'self'", "'unsafe-inline'", `*.${config.domain}`, "fonts.googleapis.com", "https://cdn.jsdelivr.net"],
+    "img-src": ["'self'", "data:", `*.${config.domain}`, "maps.googleapis.com", "*.gstatic.com", "*.google.com", "*.googleapis.com", "*.basemaps.cartocdn.com", "*.tile.openstreetmap.org"],
+    "form-action": ["'self'", `*.${config.domain}`, "tado:"],
+    "font-src": ["'self'", "fonts.gstatic.com", "https://cdn.jsdelivr.net", "data:"]
+};
+app.use(securityHeaders(helmet, cspDirectives));
 
 app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
