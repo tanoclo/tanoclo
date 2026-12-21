@@ -9,6 +9,7 @@ const { getLogger } = require('../logger');
 const log = getLogger();
 const coapHelpers = require('./coap-helpers');
 const wsBridge = require('../ws-bridge');
+const hvacSource = require('../hvac-source');
 
 let db, coap, battery, mqttPublisher;
 let clients, ipv6ToDevice;
@@ -173,7 +174,11 @@ async function handleHvacConfig(ws, frame, coapMsg, decoded, peerInfo, pathInfo)
     if (!decoded || !decoded.fields) return;
 
     if (pathInfo.homeId) {
-        const sanitizedFields = db.sanitizeHvacFields(decoded.fields);
+        let sanitizedFields = db.sanitizeHvacFields(decoded.fields);
+        if (await hvacSource.getSource(db, pathInfo.homeId) === 'mqtt') {
+            sanitizedFields = hvacSource.stripLiveFields(sanitizedFields);
+            if (!Object.keys(sanitizedFields).length) return;
+        }
         await db.upsertHeatingSystem(pathInfo.homeId, sanitizedFields);
         if (mqttPublisher) {
             mqttPublisher.publishHvacTelemetry(pathInfo.homeId, sanitizedFields).catch(e => log('debug', `[MQTT] HVAC config telemetry failed: ${e.message}`));
@@ -207,7 +212,7 @@ async function handleHvac(ws, frame, coapMsg, decoded, peerInfo, pathInfo) {
     log('debug', `HVAC ${pathInfo.type}: ${JSON.stringify(decoded.fields)}`);
 
     if (homeId) {
-        const sanitizedFields = db.sanitizeHvacFields(decoded.fields);
+        let sanitizedFields = db.sanitizeHvacFields(decoded.fields);
 
         // When Zone 0 (DHW) schedule is OFF, suppress 0x045b to 0.0 so RU telemetry does not re-enable keep-warm setpoint
         if (sanitizedFields['0x045b'] !== undefined) {
@@ -217,6 +222,11 @@ async function handleHvac(ws, frame, coapMsg, decoded, peerInfo, pathInfo) {
                     sanitizedFields['0x045b'] = 0.0;
                 }
             } catch (_) {}
+        }
+
+        if (await hvacSource.getSource(db, homeId) === 'mqtt') {
+            sanitizedFields = hvacSource.stripLiveFields(sanitizedFields);
+            if (!Object.keys(sanitizedFields).length) return;
         }
 
         await db.upsertHeatingSystem(homeId, sanitizedFields);

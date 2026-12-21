@@ -16,6 +16,7 @@ const fs = require('fs');
 const path = require('path');
 const { buildHomeDetails, checkZoneConfigReadonly } = require('./helpers');
 const interfaceModules = require('../../../lib/interface-modules');
+const hvacSource = require('../../../lib/hvac-source');
 
 const router = express.Router();
 const _log = getLogger('homes-api');
@@ -226,6 +227,39 @@ router.put('/:homeId/heatingCircuits/:circuitNumber/driverDevice', async (req, r
         });
     } catch (err) {
         _log('error', `Change boiler error: ${err.message}`);
+        res.status(500).json({ error: 'internal_error' });
+    }
+});
+
+
+router.get('/:homeId/hvac-source', async (req, res) => {
+    if (!req.user?.homes?.map(String).includes(String(req.params.homeId))) return res.status(403).json({ error: 'forbidden' });
+    try {
+        const homeId = req.params.homeId;
+        const source = await hvacSource.getSource(db, homeId);
+        const lastMqttAt = await hvacSource.getLastMqttAt(db, homeId);
+        const ageMs = lastMqttAt == null ? null : Date.now() - lastMqttAt;
+        res.json({
+            source,
+            mqttTopic: `tado/tanoclo/h/${homeId}/hvac/telemetry`,
+            lastMqttAt: lastMqttAt == null ? null : new Date(lastMqttAt).toISOString(),
+            stale: source === 'mqtt' ? hvacSource.isStale(lastMqttAt) : false,
+            ageSeconds: ageMs == null ? null : Math.max(0, Math.floor(ageMs / 1000))
+        });
+    } catch (err) {
+        _log('error', err.message);
+        res.status(500).json({ error: 'internal_error' });
+    }
+});
+
+router.put('/:homeId/hvac-source', async (req, res) => {
+    if (!req.user?.homes?.map(String).includes(String(req.params.homeId))) return res.status(403).json({ error: 'forbidden' });
+    if (!['device', 'mqtt'].includes(req.body?.source)) return res.status(400).json({ error: 'invalid_hvac_source' });
+    try {
+        await hvacSource.setSource(db, req.params.homeId, req.body.source);
+        res.json({ source: req.body.source });
+    } catch (err) {
+        _log('error', err.message);
         res.status(500).json({ error: 'internal_error' });
     }
 });

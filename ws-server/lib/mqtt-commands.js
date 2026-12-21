@@ -9,6 +9,7 @@ const { getLocalParts, parseLocalTimeInTimezone } = require('./utils');
 const { overlayModeFor, parsePresetCommand } = require('./overlay-codes');
 const gasEnergy = require('./gas-energy-analyzer');
 const { ingestWeather } = require('./mqtt-weather');
+const { ingestHvac } = require('./mqtt-hvac');
 const { SerialCommandQueue, commandScope } = require('./serial-command-queue');
 
 let mqttClient = null;
@@ -62,6 +63,12 @@ function init(_mqttClient, _db, _commandApi, _mqttPublisher, _log, _onStateChang
     mqttClient.subscribe('tado/tanoclo/h/+/weather/telemetry', (topic, payload) => {
         return commandQueue.run(topic, () => ingestWeather(db, mqttPublisher, topic, payload)).catch(err => {
             if (log) log('error', `[mqtt-commands] Error handling weather telemetry for topic ${topic}: ${err.message}`);
+        });
+    });
+
+    mqttClient.subscribe('tado/tanoclo/h/+/hvac/telemetry', (topic, payload) => {
+        return commandQueue.run(topic, () => ingestHvac(db, mqttPublisher, topic, payload)).catch(err => {
+            if (log) log('error', `[mqtt-commands] Error handling HVAC telemetry for topic ${topic}: ${err.message}`);
         });
     });
 
