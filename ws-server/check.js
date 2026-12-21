@@ -32,7 +32,7 @@ function checkFile(filePath) {
       'setInterval', 'clearInterval', 'Math', 'Date', 'JSON', 'Error', 'Promise', 'Object', 'Array',
       'String', 'Number', 'Boolean', 'RegExp', 'Map', 'Set', 'undefined', 'parseInt', 'parseFloat',
       'global', 'Intl', '__dirname', '__filename', 'encodeURIComponent', 'decodeURIComponent',
-      'isNaN', 'isFinite', 'URL', 'Infinity', 'NaN', 'URLSearchParams', 'BigInt', 'fetch',
+      'isNaN', 'isFinite', 'URL', 'Infinity', 'NaN', 'URLSearchParams', 'BigInt', 'fetch', 'AbortSignal',
       'Uint8Array', 'Uint16Array', 'Uint32Array', 'Int8Array', 'Int16Array', 'Int32Array',
       'Float32Array', 'Float64Array', 'Function'
     ]);

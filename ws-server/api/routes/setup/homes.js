@@ -21,6 +21,8 @@ const stateRestore = require('../../../lib/state-restore');
 const config = require('../../../lib/config');
 const mqttHaDiscovery = require('../../../lib/mqtt-ha-discovery');
 const adminAuth = require('../../middleware/admin-auth');
+const homeSetup = require('../../../lib/home-setup');
+const geocode = require('../../../lib/geocode');
 
 const router = express.Router();
 const _log = getLogger('setup-api');
@@ -69,6 +71,58 @@ const TOTP = {
         return output.subarray(0, index);
     }
 };
+
+// --- Homes without the tado cloud import ---
+router.post('/homes', adminAuth, async (req, res) => {
+    try {
+        const { name, timezone, language, latitude, longitude } = req.body || {};
+        const home = await homeSetup.createHome(db.getPool(), { name, timezone, language, latitude, longitude });
+        _log('info', `Home ${home.id} (${home.name}) created by admin`);
+        res.status(201).json({ success: true, id: home.id, name: home.name });
+    } catch (err) {
+        if (err instanceof homeSetup.SetupError) return res.status(err.status).json({ error: err.message, code: err.code });
+        _log('error', `Failed to create home: ${err.message}`);
+        res.status(500).json({ error: 'internal_error' });
+    }
+});
+
+router.post('/homes/:id/location', adminAuth, async (req, res) => {
+    try {
+        const { latitude, longitude } = req.body || {};
+        const r = await homeSetup.setHomeLocation(db.getPool(), req.params.id, { latitude, longitude });
+        _log('info', `Home ${r.id} location set by admin`);
+        res.json({ success: true, latitude: r.latitude, longitude: r.longitude });
+    } catch (err) {
+        if (err instanceof homeSetup.SetupError) return res.status(err.status).json({ error: err.message, code: err.code });
+        _log('error', `Failed to set home location: ${err.message}`);
+        res.status(500).json({ error: 'internal_error' });
+    }
+});
+
+/* Address search for the home location (OpenStreetMap Nominatim, see lib/geocode.js). */
+router.get('/geocode', adminAuth, async (req, res) => {
+    try {
+        const language = req.cookies?.tado_locale || 'en';
+        const results = await geocode.searchAddress(req.query.q, { language });
+        res.json({ success: true, results });
+    } catch (err) {
+        if (err instanceof geocode.GeocodeError) return res.status(err.status).json({ error: err.message, code: err.code });
+        _log('error', `Address search failed: ${err.message}`);
+        res.status(500).json({ error: 'internal_error' });
+    }
+});
+
+router.post('/homes/:id/bridge', adminAuth, async (req, res) => {
+    try {
+        const r = await homeSetup.addBridge(db.getPool(), req.params.id, (req.body || {}).serial);
+        _log('info', `Bridge ${r.serial} added to home ${r.homeId}${r.whitelisted ? ' (whitelisted)' : ''}`);
+        res.status(201).json({ success: true, serial: r.serial, homeId: r.homeId, whitelisted: r.whitelisted });
+    } catch (err) {
+        if (err instanceof homeSetup.SetupError) return res.status(err.status).json({ error: err.message, code: err.code });
+        _log('error', `Failed to add bridge: ${err.message}`);
+        res.status(500).json({ error: 'internal_error' });
+    }
+});
 
 router.post('/homes/:id/proxy', adminAuth, async (req, res) => {
     const pool = db.getPool();
