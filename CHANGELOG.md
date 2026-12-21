@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+- feat(send-raw): optional waitAck/timeoutMs returns the device's CoAP ACK
+
 ## [0.10.3] - 2026-11-27
 
 - refactor: drop virtual sensors and mode guards, add boiler cycle tracker

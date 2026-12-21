@@ -530,8 +530,36 @@ async function handleSendRaw(req, res) {
         return jsonResponse(res, 404, { error: `Device ${deviceId} not connected` });
     }
 
+    const rawBuf = Buffer.from(wsHex, 'hex');
+
+    // Optional: wait for the device's ACK to the frame's CoAP Message ID and
+    // return it. The frame is the 28-byte bridge header, then CoAP; the Message
+    // ID is CoAP bytes 2-3. Without waitAck nothing changes.
+    if (body.waitAck) {
+        const timeoutMs = Math.min(Math.max(Number(body.timeoutMs) || 35000, 1), 300000);
+        if (rawBuf.length < 32) {
+            return jsonResponse(res, 400, { error: 'waitAck needs a bridge frame with a CoAP header' });
+        }
+        const mid = rawBuf.readUInt16BE(30);
+        const ackPromise = waitForAck(mid, timeoutMs);
+        try {
+            _sendFn(deviceId, rawBuf);
+        } catch (err) {
+            ackPromise.catch(() => {});
+            return jsonResponse(res, 500, { error: `Failed to send: ${err.message}` });
+        }
+        try {
+            const ack = await ackPromise;
+            const code = typeof ack.code === 'number'
+                ? `${ack.code >> 5}.${String(ack.code & 31).padStart(2, '0')}`
+                : ack.code;
+            return jsonResponse(res, 200, { ok: true, ack: { code, mid: ack.mid, payloadHex: ack.hex } });
+        } catch (err) {
+            return jsonResponse(res, 504, { error: err.message });
+        }
+    }
+
     try {
-        const rawBuf = Buffer.from(wsHex, 'hex');
         _sendFn(deviceId, rawBuf);
         jsonResponse(res, 200, { ok: true });
     } catch (err) {
