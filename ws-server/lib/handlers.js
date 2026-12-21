@@ -26,6 +26,10 @@ const coapHelpers = require('./handlers/coap-helpers');
 const deviceHandlers = require('./handlers/device-handlers');
 const telemetryHandlers = require('./handlers/telemetry-handlers');
 const zoneHandlers = require('./handlers/zone-handlers');
+const { JoinerRegistry, registerJoiner, serialFromPath } = require('./joiner-registry');
+
+// Joiners reported by bridges with POST found, until their first message with a serial (joiner-registry.js).
+const joiners = new JoinerRegistry();
 
 // Injected dependencies (set by init())
 let db, coap, tlv, wsBridge, battery, messageCache, configCapture, config, metrics, ZS_SCHEMA, mqttPublisher, workerPool;
@@ -106,6 +110,63 @@ function init(containerOrDeps) {
 const classifyPath = pathClassifier.classifyPath;
 const populateIpv6Map = pathClassifier.populateIpv6Map;
 
+/**
+ * A message whose serial has no devices row: register the device if the
+ * bridge it came through reported it as a joiner (POST found,
+ * joiner-registry.js). Returns the new row, re-read from the database, or
+ * null (handled as before).
+ */
+async function registerReportedJoiner(ws, serial, ipv6, what) {
+    if (!serial) return null;
+    const bridgeId = wsToBridgeId ? wsToBridgeId.get(ws) : null;
+    let r;
+    try {
+        r = await registerJoiner(db.getPool(), joiners, { serial, ipv6, bridgeId });
+    } catch (e) {
+        log('error', `PAIR_FOUND: registering ${serial} failed: ${e.message}`);
+        return null;
+    }
+    if (!r.registered) {
+        if (r.reason !== 'no_report') {
+            log('warn', `PAIR_FOUND: ${what} from ${serial} at ${ipv6} not registered: ${r.reason}`);
+        }
+        return null;
+    }
+    log('info', `PAIR_FOUND: registered ${serial} (${r.deviceType}, home ${r.homeId}, no zone) at ${ipv6} from ${what}, reported by bridge ${bridgeId}`);
+    try {
+        return await db.getDeviceByFullSerial(serial);
+    } catch (e) {
+        log('error', `PAIR_FOUND: re-reading ${serial} failed: ${e.message}`);
+        return null;
+    }
+}
+
+/**
+ * Any uplink request other than auth/key and auth/token (those register
+ * from their TLV 0x0260 in their handlers): a device that was in this
+ * network before re-pairs and goes straight to telemetry, without an auth
+ * request. If the bridge reported a joiner at ipv6 and the request path
+ * carries a full serial (`d/<serial>`) without a devices row, register it.
+ * Returns the registered device's serial (the caller then handles the
+ * message as for a known device), or null.
+ *
+ * Ordinary traffic costs one in-memory lookup: without a live report for
+ * the address nothing else is done.
+ */
+async function registerJoinerAtUplink(ws, uriPath, ipv6) {
+    if (!ipv6 || !joiners.get(ipv6)) return null;
+    const serial = serialFromPath(uriPath);
+    if (!serial) return null; /* no full serial in this message: leave the report for a later one */
+    try {
+        if (await db.getDeviceByFullSerial(serial)) return null; /* never overwrite a row */
+    } catch (e) {
+        log('error', `PAIR_FOUND: looking up ${serial} failed: ${e.message}`);
+        return null;
+    }
+    const row = await registerReportedJoiner(ws, serial, ipv6, `/${uriPath}`);
+    return row ? row.serial_no : null;
+}
+
 async function handleTimeSync(ws, frame, coapMsg, decoded, peerInfo) {
     const nowSec = Math.floor(Date.now() / 1000);
     const timePayload = coap.encodeTimeProtobuf(nowSec);
@@ -126,7 +187,10 @@ async function handleAuthKey(ws, frame, coapMsg, decoded, peerInfo, rawData) {
 
     log('debug', `AUTH_KEY: device=${deviceId} ipv6=${peerInfo.ipv6}`);
 
-    const dbDev = deviceId ? await db.getDeviceByFullSerial(deviceId) : null;
+    let dbDev = deviceId ? await db.getDeviceByFullSerial(deviceId) : null;
+    if (!dbDev) {
+        dbDev = await registerReportedJoiner(ws, decoded && decoded.fields ? decoded.fields['0x0260'] : null, peerInfo.ipv6, 'auth/key');
+    }
     if (!dbDev) {
         log('warn', `AUTH_KEY REJECTED: Device ${deviceId || 'unknown'} is not a known device in standalone mode.`);
         return;
@@ -186,6 +250,12 @@ async function handlePairFound(ws, frame, coapMsg, decoded, peerInfo, rawData) {
 
     log('info', `PAIR_FOUND: Discovered device target IPv6 = ${targetIpv6}`);
 
+    // Before any await: the joiner's own auth/token may follow right behind.
+    const reportingBridge = wsToBridgeId ? wsToBridgeId.get(ws) : null;
+    if (targetIpv6 && reportingBridge && joiners.note(targetIpv6, reportingBridge)) {
+        log('info', `PAIR_FOUND: joiner at ${targetIpv6} noted for bridge ${reportingBridge}: registered at its first message with a serial if it has no device row`);
+    }
+
     if (targetIpv6) {
         const pool = db.getPool();
         const [rows] = await pool.execute('SELECT serial_no, factory_key FROM devices WHERE ipv6_address = ? LIMIT 1', [targetIpv6]);
@@ -225,7 +295,10 @@ async function handleAuthToken(ws, frame, coapMsg, decoded, peerInfo, rawData) {
 
     log('debug', `AUTH: device=${deviceId} ipv6=${peerInfo.ipv6}`);
 
-    const dbDev = deviceId ? await db.getDeviceByFullSerial(deviceId) : null;
+    let dbDev = deviceId ? await db.getDeviceByFullSerial(deviceId) : null;
+    if (!dbDev) {
+        dbDev = await registerReportedJoiner(ws, decoded && decoded.fields ? decoded.fields['0x0260'] : null, peerInfo.ipv6, 'auth/token');
+    }
     if (!dbDev) {
         log('warn', `AUTH REJECTED: Device ${deviceId || 'unknown'} is not a known device in standalone mode.`);
         return;
@@ -338,6 +411,7 @@ module.exports = {
     handleAuthKey,
     handleAuthToken,
     handlePairFound,
+    registerJoinerAtUplink,
     handleDeviceInfo: deviceHandlers.handleDeviceInfo,
     handleZoneExtui: zoneHandlers.handleZoneExtui,
     handleSensorData: telemetryHandlers.handleSensorData,
