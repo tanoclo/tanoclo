@@ -130,6 +130,19 @@ bool parse_mac_header(const uint8_t *frame, size_t len, const uint8_t *decrypted
     out.dst_mac[1] = (out.pan_id >> 8) & 0xFF;
     std::memcpy(out.dst_mac + 2, frame + offset, 6);
     offset += 6;
+    // PAN 0xFFFF alone is not a broadcast. The captured router advertisements
+    // are short all-ones frames (FCF 0xE849 / 0xE859). An extended frame whose
+    // PAN is all-ones but whose 6-byte suffix names a device is that device's
+    // traffic; answering it ACKs someone else's CoAP.
+    if (out.pan_id == 0xFFFF) {
+      out.is_broadcast = true;
+      for (int i = 2; i < 8; i++) {
+        if (out.dst_mac[i] != 0xFF) {
+          out.is_broadcast = false;
+          break;
+        }
+      }
+    }
   }
 
   // Source MAC: 5 bytes in cleartext frame[11..15] + 3 bytes in decrypted[0..2]
@@ -164,10 +177,11 @@ std::vector<uint8_t> build_mac_header(uint8_t seq, const uint8_t *src_mac, const
     if (src_mac) {
       std::memcpy(hdr.data() + 5, src_mac, 8);
     }
-    // Framing bytes at [13..15]
+    // Security header from a captured pairing RS (tado_pairing): 0x04, then
+    // frame counter 0x0001. The bridge does not accept 0xBB74 here.
     hdr[13] = 0x04;
-    hdr[14] = 0xBB;
-    hdr[15] = 0x74;
+    hdr[14] = 0x01;
+    hdr[15] = 0x00;
     return hdr;
   }
 
@@ -1095,8 +1109,9 @@ std::vector<uint8_t> build_coap_ack(uint16_t mid, uint8_t code, const uint8_t *t
   coap.push_back(mid & 0xFF);
   for (size_t i = 0; i < tkl; i++) coap.push_back(token[i]);
 
-  if ((payload && payload_len > 0) || code == COAP_CODE_BAD_OPTION) {
-    // Option 12: Content-Format 42 (0xC1, 0x2A)
+  if ((payload && payload_len > 0) || code == COAP_CODE_CHANGED || code == COAP_CODE_BAD_OPTION) {
+    // Option 12: Content-Format 42 (0xC1, 0x2A). An empty 2.04 still needs it;
+    // the bridge ignores a /d/pair ACK without it.
     coap.push_back(0xC1);
     coap.push_back(0x2A);
     if (payload && payload_len > 0) {
