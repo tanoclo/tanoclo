@@ -228,6 +228,11 @@ app.use((req, res, next) => {
 
     // Fall back to Referer verification if origin is missing or is the string "null"
     if (!origin || origin === 'null') {
+        // helmet's default Referrer-Policy (no-referrer) makes browsers send a
+        // same-origin form POST (the setup login) with Origin "null" and no
+        // Referer. Sec-Fetch-Site is set by the browser and cannot be set by a
+        // page, so "same-origin" proves the request came from our own page.
+        if (req.headers['sec-fetch-site'] === 'same-origin') return next();
         const referer = req.headers.referer;
         if (!referer) {
             // If browser request with cookie auth lacks Origin/Referer, reject it
