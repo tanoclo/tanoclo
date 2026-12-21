@@ -30,9 +30,12 @@ services:
       LOG_LEVEL: info
       TANOCLO_EXTERNAL_CONTROLLER: "${TANOCLO_EXTERNAL_CONTROLLER:-false}"
       TANOCLO_EXTERNAL_SCHEDULER: "${TANOCLO_EXTERNAL_SCHEDULER:-false}"
+      # The address or name the portal is opened at; other origins are refused (CORS/CSRF).
+      TANOCLO_DOMAIN: "${TANOCLO_DOMAIN:-tanoclo.domain.com}"
       CARTO_API_KEY: ""
     volumes:
-      - ./ws-server:/app/ws-server
+      # Only the certificates: mounting all of ./ws-server would hide the image's node_modules.
+      - ./ws-server/certs:/app/ws-server/certs:ro
     ports:
       - "988:988"
       - "3111:3111"
