@@ -14,6 +14,7 @@ const homesRouter = require('./setup/homes');
 const settingsRouter = require('./setup/settings');
 const systemRouter = require('./setup/system');
 const emulatedRouter = require('./setup/emulated');
+const bridgeFwRouter = require('./setup/bridge-fw');
 
 let downlinkCache = null;
 
@@ -36,6 +37,7 @@ router.use('/', portalRouter);
 router.use('/', homesRouter);
 router.use('/', settingsRouter);
 router.use('/', systemRouter);
+router.use('/', bridgeFwRouter);
 router.use('/emulated', emulatedRouter);
 router.use('/api/emulated', emulatedRouter);
 
