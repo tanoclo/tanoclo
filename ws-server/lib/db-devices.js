@@ -13,6 +13,7 @@
 const { getPool, _log, safeJsonParse, extractShortSerial, mapOrientation, unmapOrientation, mapMountState, generateEtag, tlvNameToHex, cleanFriendlyConfig, assertAllowedColumns } = require('./db-base');
 
 const { SerialCommandQueue } = require('./serial-command-queue');
+const { invalidateEmulatedDevices } = require('./emulated-local-replies');
 const connectionUpdates = new SerialCommandQueue();
 
 const ALLOWED_DEVICE_ACT_COLS = new Set([
@@ -537,6 +538,7 @@ async function createEmulatedDevice({ serial_no, esp32_node_id, device_type = 'R
     `, [serial_no, esp32_node_id, device_type, mode, home_id, zone_id, ipv6_address, pairing_state, factory_key]);
 
     const [rows] = await p.execute('SELECT * FROM emulated_devices WHERE serial_no = ? LIMIT 1', [serial_no]);
+    invalidateEmulatedDevices();
     return rows[0] || null;
 }
 
@@ -563,6 +565,7 @@ async function deleteEmulatedDevice(serialNo) {
     }
     await p.execute('DELETE FROM emulated_devices WHERE serial_no = ?', [serialNo]);
     await p.execute('DELETE FROM devices WHERE serial_no = ?', [serialNo]);
+    invalidateEmulatedDevices();
 }
 
 module.exports = {

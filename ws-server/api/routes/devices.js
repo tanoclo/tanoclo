@@ -15,6 +15,7 @@ const commandApi = require('../../lib/command-api');
 const { getLogger } = require('../../lib/logger');
 const { mapDevice } = require('../../lib/mappers');
 const interfaceModules = require('../../lib/interface-modules');
+const { invalidateEmulatedDevices } = require('../../lib/emulated-local-replies');
 
 const router = express.Router();
 const _log = getLogger('devices-api');
@@ -593,6 +594,7 @@ async function deleteDevice(req, res) {
             }
 
             await pool.execute('DELETE FROM emulated_devices WHERE serial_no = ?', [deviceId]);
+            invalidateEmulatedDevices();
         }
         await pool.execute('DELETE FROM devices WHERE serial_no = ? AND home_id = ?', [deviceId, homeId]);
 

@@ -24,6 +24,7 @@ const proxyManager = require('../proxy-manager');
 const ensureProxyConnection = proxyManager.ensureProxyConnection;
 const shouldBlockProxyMessage = proxyManager.shouldBlockProxyMessage;
 const logProxyMessage = proxyManager.logProxyMessage;
+const emulatedLocalReplies = require('../emulated-local-replies');
 
 // ==========================================
 // 2. In-Memory Session and Reassembly State
@@ -304,13 +305,28 @@ async function handleMessage(ws, message, isBinary, isDownlink = false) {
             }
         }
 
-        if (await shouldBlockProxyMessage(modifiedData, 'UP')) return;
-        if (proxyWs.loggingEnabled) await logProxyMessage('UP', modifiedData);
-        if (proxyWs.readyState === WebSocket.OPEN) {
-            proxyWs.send(modifiedData);
+        // Emulated devices are unknown to the real Tado cloud. Forwarding their
+        // uplink makes the cloud answer 4.xx, and the proxied socket then drops
+        // TaNoClo's own reply. Keep the request here and force that reply out.
+        const emulatedDevices = await loadEmulatedDevices();
+        const keepLocal = emulatedLocalReplies.matchesEmulatedUplink({
+            uri: uriPathStr,
+            sourceIpv6: frame.ipv6,
+            payload: coapMsg.payload,
+            devices: emulatedDevices,
+        });
+        if (keepLocal) {
+            emulatedLocalReplies.remember(ws, frame.ipv6, coapMsg.mid, coapMsg.token);
+            log('info', 'Emulated uplink kept on TaNoClo');
         } else {
-            if (!proxyWs._messageQueue) proxyWs._messageQueue = [];
-            proxyWs._messageQueue.push(modifiedData);
+            if (await shouldBlockProxyMessage(modifiedData, 'UP')) return;
+            if (proxyWs.loggingEnabled) await logProxyMessage('UP', modifiedData);
+            if (proxyWs.readyState === WebSocket.OPEN) {
+                proxyWs.send(modifiedData);
+            } else {
+                if (!proxyWs._messageQueue) proxyWs._messageQueue = [];
+                proxyWs._messageQueue.push(modifiedData);
+            }
         }
     }
 
@@ -834,6 +850,11 @@ _refreshIpv6ToDeviceTimer = setInterval(async () => {
 }, 3600000);
 
 _refreshIpv6ToDeviceTimer.unref();
+
+
+function loadEmulatedDevices() {
+    return emulatedLocalReplies.loadEmulatedDevices(db, log);
+}
 
 module.exports = {
     downlinkBlockSessions,

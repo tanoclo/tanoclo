@@ -668,6 +668,10 @@ function startApiChildProcess() {
                     });
                     break;
                 }
+                case 'INVALIDATE_EMULATED_DEVICES': {
+                    require('./lib/emulated-local-replies').invalidateEmulatedDevices({ notifyParent: false });
+                    break;
+                }
                 case 'UNBLOCK_BRIDGE': {
                     const { unblockBridge } = require('./lib/device-manager');
                     log('info', `[IPC] Received UNBLOCK_BRIDGE for ${msg.deviceId}`);
